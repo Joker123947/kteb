@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 19:11';
+    window.__APP_BUILD__ = '2026-11-29 20:21';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -29077,8 +29077,8 @@ function fzSetupView(cfg) {
   <ol class="fz-steps">
    <li><b>پڕۆژە دروست بکە:</b> بڕۆ بۆ <a href="https://console.firebase.google.com" target="_blank" rel="noopener">console.firebase.google.com</a> ← بە ئەکاونتی Google ـت بچۆ ژوورەوە ← <i>Create a project</i> ← ناوێک (بۆ نموونە kteb) ← Google Analytics پێویست نییە (بیکوژێنەوە) ← <i>Create</i>.</li>
    <li><b>چوونەژوورەوە هەڵبکە:</b> لە لای چەپ <i>Build ← Authentication</i> ← <i>Get started</i> ← <i>Email/Password</i> ← یەکەمیان <i>Enable</i> بکە ← <i>Save</i>.</li>
-   <li><b>داتابەیس دروست بکە:</b> <i>Build ← Firestore Database</i> ← <i>Create database</i> ← شوێن: <i>eur3 (Europe)</i> ← <i>Start in production mode</i> ← <i>Create</i>.</li>
-   <li><b>یاساکانی پاراستن دابنێ:</b> لە Firestore ← تابی <i>Rules</i> ← هەموو نووسینەکەی ئەوێ بسڕەوە و ئەمەی خوارەوە دابنێ ← <i>Publish</i>. ئەمە وا دەکات هیچ کەسێک نەتوانێت داتای کەسێکی تر ببینێت یان بیگۆڕێت.
+   <li><b>داتابەیس دروست بکە:</b> <i>Build ← Firestore Database</i> (⚠️ <u>نەک</u> <i>Realtime Database</i> — ئەوە جیاوازە) ← <i>Create database</i> ← شوێن: <i>eur3 (Europe)</i> ← <i>Start in production mode</i> ← <i>Create</i>.</li>
+   <li><b>یاساکانی پاراستن دابنێ:</b> لە <b>Firestore Database</b> (سەرەوەی لاپەڕەکە دەبێت «Cloud Firestore» بێت) ← تابی <i>Rules</i> ← هەموو نووسینەکەی ئەوێ بسڕەوە و ئەمەی خوارەوە دابنێ ← <i>Publish</i>. ئەمە وا دەکات هیچ کەسێک نەتوانێت داتای کەسێکی تر ببینێت یان بیگۆڕێت.
      <div class="flex gap-2 my-2"><button class="rb primary !py-1" data-fz="copyrules">📋 کۆپیکردنی یاساکان</button><button class="rb !py-1" data-fz="showrules">👁️ پیشاندان</button></div>
      <textarea id="fz-rules" class="field fz-rules ${fzUI.showRules ? '' : 'hidden'}" readonly>${escapeHtml(FZ_RULES)}</textarea></li>
    <li><b>ئەپی وێب زیاد بکە:</b> ⚙️ <i>Project settings</i> ← لە خوارەوە <i>Your apps</i> ← نیشانەی <i>&lt;/&gt;</i> (Web) ← ناوێک ← <i>Register app</i> ← ئەو بەشەی کە بە <code>const firebaseConfig = {</code> دەست پێدەکات کۆپی بکە و لێرە دایبنێ:</li>
