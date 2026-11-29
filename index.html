@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 20:21';
+    window.__APP_BUILD__ = '2026-11-29 22:03';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8593,6 +8593,7 @@ function initFeatures() {
   try { initPart21c(); } catch (e) { console.error('initPart21c', e); }
   try { initPart22a(); } catch (e) { console.error('initPart22a', e); }
   try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
+  try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -29416,6 +29417,122 @@ function initPart23c() {
   FX.push({ id: 'fz', ic: '👥', t: 'هاوڕێکان — کتێبخانەی یەکتر، ڕیزبەندی، چات، قسەکردن، قەرزی کتێب', cat: 'share', run: '#smart-fz', book: 0, kw: 'friends leaderboard chat call lend borrow points rank هاوڕێ ڕیزبەندی خاڵ قەرز چات پێشبڕکێ' });
   // keep "x minutes ago" and online dots fresh while the room is open (no work otherwise)
   setInterval(() => { if (fzIsOpen() && !document.hidden && !document.activeElement.closest('#modal-fz textarea,#modal-fz input')) fzRender(); }, 30000);
+}
+
+/* =====================================================================
+   PART 24a — 📚 how books stand on the shelf (library room)
+   A «art»   : the spine is cut from the book's own cover (its right edge —
+               where a Kurdish/Arabic book's spine really is), title on top
+   B «face»  : covers facing you, like a bookshop window, page-edge thickness
+   C «3d»    : turned three-quarters: spine + cover together, real perspective
+   «classic» : the old leather/cloth spines stay available
+   Light by design: covers are the same small images already stored; no
+   canvas, no timers; C uses one static transform per book (2-D on slow iPads).
+   ===================================================================== */
+const SL_LOOKS = [['art', '🎨', 'پشتی بەرگ'], ['face', '🖼️', 'ڕووی پێشەوە'], ['3d', '🧊', 'سێ‌ڕەهەندی'], ['classic', '📜', 'کلاسیک']];
+function slLook() { const v = settings.shelfLook; return SL_LOOKS.some((x) => x[0] === v) ? v : 'art'; }
+function slSlow() { return (typeof cine !== 'undefined' && cine.lite) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) || matchMedia('(prefers-reduced-motion: reduce)').matches; }
+function slSmall() { return ((($('bookshelf-grid') || {}).clientWidth) || 800) < 560; }
+/** cover size for face-out / 3-D (keeps the book's real proportions) */
+function slSize(book) {
+  const r = hashStr(book.id), sm = slSmall();
+  const h = (sm ? (settings.shelfLook === 'face' ? 102 : 124) : 156) + (r % 8);
+  const asp = clamp(book.aspect || 0.7, 0.55, 0.9);
+  return { h, w: Math.round(h * asp) };
+}
+function slWidth(book) {
+  const L = slLook();
+  if (!book.coverDataUrl || L === 'art' || L === 'classic') return null;
+  const { w } = slSize(book);
+  return L === 'face' ? w + (slSmall() ? 10 : 14) : Math.round(w * 0.5) + 16;
+}
+function slRibbon(pct, done) { return pct > 0 && !done ? `<div class="spine-ribbon" style="--p:${Math.max(8, pct)}%"></div>` : ''; }
+function slSpineHtml(x, faceOut, old) {
+  const { book, state: s } = x, L = slLook();
+  if (!book.coverDataUrl || L === 'classic' || faceOut) return old;
+  const pct = progressPct(s, book.totalPages), done = pct >= 100 || !!(stats.finished && stats.finished[book.id]);
+  const col = spineColorMap()[book.id] || fallbackSpineColor(book.id);
+  const t = escapeHtml(book.title), ttl = `${t} · ${pct}%`, img = `<img class="sl-img" src="${book.coverDataUrl}" alt="" draggable="false" loading="lazy" decoding="async">`;
+  if (L === 'art') {
+    const sh = 148 + (hashStr(book.id) % 40), sw = rmSpineW(book);
+    return `<div class="spine sl-art${done ? ' done' : ''}" data-spine="${book.id}" data-open="${book.id}" title="${ttl}" style="--w:${sw}px;--h:${sh}px;--c:${col}">${img}<i class="sl-shade"></i><div class="spine-band"></div><div class="lib-label"><div class="spine-title">${t}</div></div><div class="spine-band b"></div>${slRibbon(pct, done)}${done ? '<div class="spine-done">✓</div>' : ''}</div>`;
+  }
+  const { w, h } = slSize(book);
+  if (L === 'face') {
+    return `<div class="spine sl-face${done ? ' done' : ''}" data-spine="${book.id}" data-open="${book.id}" title="${ttl}" style="--w:${w}px;--h:${h}px;--c:${col}">${img}<i class="sl-gloss"></i>${slRibbon(pct, done)}${pct > 0 ? `<i class="sl-prog" style="--p:${pct}%"></i>` : ''}${done ? '<div class="sl-done">✓</div>' : ''}</div>`;
+  }
+  const pw = Math.round(w * 0.5);
+  return `<div class="spine sl-3d${done ? ' done' : ''}" data-spine="${book.id}" data-open="${book.id}" title="${ttl}" style="--w:${pw + 16}px;--h:${h}px;--cw:${w}px;--c:${col}"><div class="sl-edge"><div class="spine-title">${t}</div></div><div class="sl-cov">${img}<i class="sl-shade"></i></div>${slRibbon(pct, done)}${done ? '<div class="sl-done">✓</div>' : ''}</div>`;
+}
+/** other features decorate spines (dust, note flags, worn edges, light…): carry those over to the new look */
+const slTpl = document.createElement('template');
+function slKeepExtras(old, nw) {
+  if (!/rx-|lc-|data-pbook/.test(old)) return nw;
+  slTpl.innerHTML = old; const o = slTpl.content.firstElementChild; if (!o) return nw;
+  const cls = [...o.classList].filter((c) => /^(rx-|lc-)/.test(c));
+  const kids = [...o.children].filter((k) => [...k.classList].some((c) => /^(rx-|lc-)/.test(c))).map((k) => k.outerHTML).join('');
+  let out = cls.length ? nw.replace(/^<div class="spine ([^"]*)"/, (m, c) => `<div class="spine ${c} ${cls.join(' ')}"`) : nw;
+  if (kids) out = out.replace(/<\/div>\s*$/, kids + '</div>');
+  const pb = o.getAttribute('data-pbook'); if (pb) out = out.replace(/^<div class="spine /, `<div data-pbook="${escapeHtml(pb)}" class="spine `);
+  return out;
+}
+function slTools() {
+  const L = slLook();
+  return `<div class="sl-pick" role="group" aria-label="شێوازی کتێبەکان">${SL_LOOKS.map(([k, ic, t]) => `<button class="${k === L ? 'on' : ''}" data-shelf-look="${k}" title="${t}" aria-pressed="${k === L}">${ic}<span>${t}</span></button>`).join('')}</div>`;
+}
+function initPart24a() {
+  if (typeof rmSpineHtml !== 'function' || typeof roomHtml !== 'function') return;
+  const pW = rmSpineW; rmSpineW = function (book) { return slWidth(book) || pW.apply(this, arguments); };
+  const pS = rmSpineHtml; rmSpineHtml = function (x, faceOut) { const old = pS.apply(this, arguments); try { if (/rx-lent/.test(old)) return old; const nw = slSpineHtml(x, faceOut, old); return nw === old ? old : slKeepExtras(old, nw); } catch (e) { console.warn('shelf look', e); return old; } };
+  const pR = roomHtml; roomHtml = function () {
+    const html = pR.apply(this, arguments);
+    return html.replace('<div class="rm-tools">', '<div class="rm-tools">' + slTools()).replace('<div class="lib rm ', `<div class="lib rm slm-${slLook()}${slSlow() ? ' sl-lite' : ''} `);
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('[data-shelf-look]'); if (!b) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (settings.shelfLook === b.dataset.shelfLook) return;
+    settings.shelfLook = b.dataset.shelfLook; saveSettings();
+    const y = (rmScroller() || {}).scrollTop || 0;
+    renderBookshelf().then(() => { const s = rmScroller(); if (s) s.scrollTop = y; });
+    try { haptic(10); } catch {}
+  }, true);
+  p11Add(`
+.rm-tools{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.sl-pick{display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(20,12,6,.8);border:1px solid rgba(232,196,106,.45);box-shadow:0 4px 12px rgba(0,0,0,.35)}
+.sl-pick button{display:flex;align-items:center;gap:4px;padding:5px 9px;border-radius:999px;font-size:12px;font-weight:700;color:#fde7b0;min-height:30px;white-space:nowrap}
+.sl-pick button.on{background:linear-gradient(135deg,#f5d27a,#c9962f);color:#2a1806}
+.rm.small .sl-pick button span{display:none}.rm.small .sl-pick button{padding:5px 10px;font-size:15px}
+.lib .spine .sl-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;-webkit-user-drag:none}
+/* A — spine cut from the cover's right edge */
+.lib .spine.sl-art{background:var(--c);overflow:hidden}
+.lib .spine.sl-art .sl-img{object-position:100% 50%}
+.lib .spine.sl-art .sl-shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.55),rgba(255,255,255,.2) 16%,rgba(255,255,255,0) 36%,rgba(0,0,0,.1) 72%,rgba(0,0,0,.55)),linear-gradient(180deg,rgba(0,0,0,.25),rgba(0,0,0,0) 20%,rgba(0,0,0,0) 80%,rgba(0,0,0,.3))}
+.lib .spine.sl-art .spine-band,.lib .spine.sl-art .lib-label,.lib .spine.sl-art .spine-done{position:relative;z-index:1}
+.lib .spine.sl-art .lib-label{background:rgba(10,6,2,.62);border-block:1px solid rgba(232,196,106,.55);padding:6px 1px;border-radius:2px;max-width:86%}
+.lib .spine.sl-art .spine-title{color:#fff3cf}
+.lib .spine.sl-art .spine-ribbon{z-index:2}
+/* B — covers facing you, a sliver of pages on the side */
+.lib .spine.sl-face{background:#efe6d2;border-radius:2px 4px 4px 2px;margin:0 6px;overflow:visible;box-shadow:7px 9px 14px rgba(0,0,0,.5),inset 0 0 0 1px rgba(0,0,0,.25)}
+.lib .spine.sl-face .sl-img{border-radius:2px 4px 4px 2px}
+.lib .spine.sl-face::before{content:'';position:absolute;top:3px;bottom:2px;left:-5px;width:5px;border-radius:2px 0 0 2px;background:repeating-linear-gradient(90deg,#f6efdf 0 1px,#d9ceb5 1px 2px);box-shadow:-2px 3px 4px rgba(0,0,0,.35)}
+.lib .spine.sl-face .sl-gloss{position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:linear-gradient(100deg,rgba(255,255,255,.22),rgba(255,255,255,0) 32%),linear-gradient(90deg,rgba(0,0,0,0) 88%,rgba(0,0,0,.28)),linear-gradient(270deg,rgba(0,0,0,.35),rgba(0,0,0,0) 5%)}
+.lib .spine.sl-face .sl-prog{position:absolute;left:6%;right:6%;bottom:-7px;height:3px;border-radius:3px;background:rgba(0,0,0,.35);overflow:hidden}
+.lib .spine.sl-face .sl-prog::after{content:'';position:absolute;inset:0 auto 0 0;width:var(--p);background:linear-gradient(90deg,#f5d27a,#c9962f)}
+.lib .spine .sl-done{position:absolute;bottom:6px;left:6px;z-index:2;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff;background:#16a34a;box-shadow:0 2px 6px rgba(0,0,0,.5)}
+.lib .spine.sl-face.done::after,.lib .spine.sl-3d.done::after{display:none}
+.lib .spine.sl-face .spine-ribbon{z-index:2;left:auto;right:16%}
+/* C — turned three-quarters: spine faces you, the cover goes back in perspective */
+.lib .spine.sl-3d{background:none;box-shadow:none;overflow:visible;margin-inline-start:2px}
+.lib .spine.sl-3d .sl-edge{position:absolute;top:0;bottom:0;right:0;width:16px;border-radius:2px 1px 1px 2px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:linear-gradient(90deg,rgba(0,0,0,.5),rgba(255,255,255,.18) 30%,rgba(0,0,0,.35)),var(--c);box-shadow:2px 0 3px rgba(0,0,0,.45)}
+.lib .spine.sl-3d .sl-edge .spine-title{font-size:9.5px;max-height:calc(var(--h) - 14px);overflow:hidden;color:#f6e2a8}
+.lib .spine.sl-3d .sl-cov{position:absolute;bottom:0;right:16px;width:var(--cw);height:100%;transform-origin:100% 50%;transform:perspective(520px) rotateY(-62deg);background:#ddd;border-radius:1px 3px 3px 1px;box-shadow:-10px 8px 16px rgba(0,0,0,.45)}
+.lib .spine.sl-3d .sl-cov .sl-shade{position:absolute;inset:0;pointer-events:none;background:linear-gradient(90deg,rgba(0,0,0,.42),rgba(0,0,0,.08) 55%,rgba(255,255,255,.12));border-radius:inherit}
+.lib .spine.sl-3d .sl-cov::before{content:'';position:absolute;top:2px;bottom:2px;left:-4px;width:4px;background:repeating-linear-gradient(90deg,#efe6d2 0 1px,#cfc3a8 1px 2px)}
+.lib .spine.sl-3d .spine-ribbon{right:4px;left:auto;z-index:2}
+.lib.sl-lite .spine.sl-3d .sl-cov{transform:matrix(.5,-.07,0,1,0,0);box-shadow:-6px 6px 10px rgba(0,0,0,.4)}
+@media (hover:hover){.lib.slm-3d .spine.sl-3d:hover .sl-cov{transform:perspective(520px) rotateY(-40deg);transition:transform .35s ease}.lib.sl-lite .spine.sl-3d:hover .sl-cov{transform:matrix(.62,-.06,0,1,0,0)}}
+`);
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
