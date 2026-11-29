@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 14:35';
+    window.__APP_BUILD__ = '2026-11-29 15:45';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8591,6 +8591,7 @@ function initFeatures() {
   try { initPart21a(); } catch (e) { console.error('initPart21a', e); }
   try { initPart21b(); } catch (e) { console.error('initPart21b', e); }
   try { initPart21c(); } catch (e) { console.error('initPart21c', e); }
+  try { initPart22a(); } catch (e) { console.error('initPart22a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -27974,6 +27975,197 @@ function initPart21c() {
     { id: 'ilx', ic: '🎨', t: 'وێنەکانی کتێبەکە — وێنەیەک بۆ هەر فەسڵێک', cat: 'story', run: '#smart-ilx', book: 1, kw: 'illustration picture art image drawing وێنە' },
     { id: 'rfm', ic: '🎬', t: 'فیلمی خوێندنەوەت — ڤیدیۆیەکی ٣٠ چرکەیی', cat: 'share', run: '#smart-rfm', book: 1, kw: 'film video story recap share فیلم ڤیدیۆ' },
   );
+}
+
+/* =====================================================================
+   PART 22a — 🎬 CINEMATIC BACKGROUNDS
+   Four photo-real scenes (drawn once by the free Pollinations painter,
+   then kept on the device), brought to life with very light layers:
+   slow camera drift, parallax with the iPad's tilt, god-rays, mist,
+   chimney smoke, stars, birds and Newroz embers.
+   Built to stay smooth on old iPads: everything is transform/opacity
+   only, nothing redraws per frame, and a "light" mode turns itself on
+   when the device is slow.
+   ===================================================================== */
+const CINE = {
+  citadel: { name: 'قەڵا لە خۆرئاوابووندا', ic: '🏰', seed: 4242, fx: ['rays', 'smoke', 'birds', 'mist'], tone: '#f2a04e', prompt: 'cinematic wide shot, ancient Kurdish citadel on a high mound above a terraced stone village, Zagros mountains, golden hour sunset, god rays through clouds, mist in valleys, photorealistic, 35mm film, epic scale, highly detailed' },
+  night: { name: 'قەڵا بە شەو', ic: '🌙', seed: 4242, fx: ['stars', 'lights', 'mist'], tone: '#7aa2ff', prompt: 'cinematic night shot, ancient Kurdish citadel on a mound glowing with warm lantern lights, terraced stone village below, snowy Zagros peaks, starry sky and milky way, light fog, photorealistic, anamorphic lens, moody' },
+  hawraman: { name: 'هەورامان لە نێو تەمدا', ic: '⛰️', seed: 7781, fx: ['mist', 'rays', 'birds'], tone: '#c9b98f', prompt: 'cinematic aerial view, Kurdish terraced mountain village of stone houses stacked on a steep slope, morning mist rolling through the valley, first sunlight, photorealistic, National Geographic style, ultra detailed' },
+  newroz: { name: 'شەوی نەورۆز', ic: '🔥', seed: 1321, fx: ['embers', 'stars', 'glow'], tone: '#ff8a3c', prompt: 'cinematic photo, Newroz night in Kurdish mountains, hundreds of torches climbing a mountain path like a river of fire, bonfire sparks rising into a starry sky, photorealistic, epic, warm glow' },
+};
+const cine = { on: false, scene: '', lite: false, imgs: {}, tx: 0, ty: 0, gx: 0, gy: 0, raf: 0, loading: {}, fpsChecked: false };
+function cineKey(k, v) { return `cine|${k}|${(CINE[k] || {}).seed}|${v || 1}`; }
+function cineAuto() {
+  const h = new Date().getHours();
+  if (h >= 5 && h < 11) return 'hawraman';
+  if (h >= 11 && h < 19) return 'citadel';
+  const d = new Date(); if (d.getMonth() === 2 && d.getDate() >= 18 && d.getDate() <= 23) return 'newroz';
+  return 'night';
+}
+function cinePick() { const s = settings.cineScene || 'auto'; return s === 'auto' ? cineAuto() : CINE[s] ? s : 'citadel'; }
+function cineUrl(k, v) {
+  const c = CINE[k], small = Math.min(screen.width, screen.height) < 500;
+  return (window.__CINE_WEB__ || 'https://image.pollinations.ai/prompt/') + encodeURIComponent(c.prompt) + `?width=${small ? 1280 : 1600}&height=${small ? 720 : 900}&seed=${c.seed + ((v || 1) - 1) * 101}&nologo=true&model=flux`;
+}
+/** fetch once, keep forever (as a compact JPEG) */
+async function cineImage(k, force) {
+  const v = (settings.cineVer || {})[k] || 1, key = cineKey(k, v);
+  if (!force && cine.imgs[key]) return cine.imgs[key];
+  if (!force) { const hit = await sharedGet(key).catch(() => null); if (hit && hit.src) { cine.imgs[key] = hit.src; return hit.src; } }
+  if (cine.loading[key]) return cine.loading[key];
+  cine.loading[key] = (async () => {
+    const res = await fetch(cineUrl(k, v)); if (!res.ok) throw new Error('cine ' + res.status);
+    const blob = await res.blob(); if (!/^image\//.test(blob.type) || blob.size < 3000) throw new Error('cine img');
+    const src = await new Promise((ok, no) => { const img = new Image(); img.onload = () => { const s = Math.min(1, 1600 / img.width), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', 0.84)); URL.revokeObjectURL(img.src); }; img.onerror = no; img.src = URL.createObjectURL(blob); });
+    cine.imgs[key] = src; sharedPut({ id: key, src, t: Date.now() }).catch(() => {});
+    return src;
+  })().finally(() => { delete cine.loading[key]; });
+  return cine.loading[key];
+}
+function cineLayerHtml(k) {
+  const c = CINE[k], fx = c.fx, lite = cine.lite;
+  const rnd = (i, m) => ((Math.sin(i * 12.9898 + m) * 43758.5453) % 1 + 1) % 1;
+  let h = `<div class="cine-img"></div><div class="cine-shade"></div>`;
+  if (fx.includes('rays')) h += `<div class="cine-rays"></div>`;
+  if (fx.includes('glow')) h += `<div class="cine-glow"></div>`;
+  if (fx.includes('stars')) h += `<div class="cine-stars"></div><div class="cine-stars b"></div>`;
+  if (fx.includes('lights')) h += `<div class="cine-lights"></div>`;
+  if (!lite && fx.includes('mist')) h += `<div class="cine-mist"></div><div class="cine-mist b"></div>`;
+  if (!lite && fx.includes('smoke')) h += [0, 1, 2].map((i) => `<i class="cine-smoke" style="left:${[38, 47, 61][i]}%;bottom:${[34, 30, 33][i]}%;--d:${i * 2.7}s"></i>`).join('');
+  if (!lite && fx.includes('birds')) h += `<div class="cine-birds">${[0, 1, 2, 3].map((i) => `<svg viewBox="0 0 24 10" style="--d:${i * 0.18}s;margin-top:${i * 7}px"><path d="M0 6 Q6 0 12 6 Q18 0 24 6" fill="none" stroke="#1d120c" stroke-width="2"/></svg>`).join('')}</div>`;
+  if (!lite && fx.includes('embers')) h += Array.from({ length: 22 }, (_, i) => `<i class="cine-ember" style="left:${Math.round(rnd(i, 1) * 100)}%;--d:${(rnd(i, 2) * 7).toFixed(1)}s;--t:${(5 + rnd(i, 3) * 6).toFixed(1)}s;--x:${Math.round(rnd(i, 4) * 80 - 40)}px;--s:${(2 + rnd(i, 5) * 3).toFixed(1)}px"></i>`).join('');
+  return h;
+}
+async function cineApply() {
+  if (settings.cineLite != null) cine.lite = !!settings.cineLite;
+  let L = $('cine-bg');
+  if (!settings.cineOn) { document.documentElement.classList.remove('cine-on'); document.body.classList.remove('cine-on', 'cine-lib', 'cine-read'); if (L) L.remove(); cineStopMotion(); return; }
+  const k = cinePick(), c = CINE[k];
+  if (!L) { L = document.createElement('div'); L.id = 'cine-bg'; L.setAttribute('aria-hidden', 'true'); document.body.prepend(L); }
+  const where = settings.cineWhere || 'both';
+  document.body.classList.toggle('cine-lib', where !== 'read'); document.body.classList.toggle('cine-read', where !== 'lib');
+  document.body.classList.toggle('cine-lite', cine.lite);
+  if (cine.scene !== k || L.dataset.lite !== String(cine.lite)) { L.innerHTML = cineLayerHtml(k); L.dataset.scene = k; L.dataset.lite = String(cine.lite); cine.scene = k; }
+  document.documentElement.style.setProperty('--cine-tone', c.tone);
+  try {
+    const src = await cineImage(k);
+    if (cine.scene !== k) return;
+    const im = L.querySelector('.cine-img'); im.style.backgroundImage = `url("${src}")`; im.classList.add('ready');
+    document.documentElement.classList.add('cine-on'); document.body.classList.add('cine-on');
+    cineStartMotion(); cineFps();
+  } catch (e) {
+    console.warn('cine', e);
+    if (!L.querySelector('.cine-img.ready')) { document.body.classList.remove('cine-on'); document.documentElement.classList.remove('cine-on'); }
+    if (!cineApply.told) { cineApply.told = true; showToast('🎬 وێنەی پاشبنەما دانەبەزی — ئینتەرنێت پێویستە بۆ یەکەم جار', 'error'); }
+  }
+}
+/* parallax: iPad tilt (or mouse on a computer) moves the picture a little — one transform per frame, and only while something changes */
+function cineOrient(e) { if (e.gamma == null) return; const land = Math.abs(window.orientation || (screen.orientation && screen.orientation.angle) || 0) === 90; cine.tx = clamp((land ? e.beta : e.gamma) / 25, -1, 1); cine.ty = clamp((land ? e.gamma : e.beta - 40) / 25, -1, 1); cineKick(); }
+function cineMouse(e) { if (matchMedia('(pointer:coarse)').matches) return; cine.tx = clamp(e.clientX / innerWidth * 2 - 1, -1, 1); cine.ty = clamp(e.clientY / innerHeight * 2 - 1, -1, 1); cineKick(); }
+function cineKick() { if (!cine.raf && document.body.classList.contains('cine-on') && !cine.lite) cine.raf = requestAnimationFrame(cineTick); }
+function cineTick() {
+  cine.raf = 0;
+  const dx = cine.tx - cine.gx, dy = cine.ty - cine.gy;
+  cine.gx += dx * 0.1; cine.gy += dy * 0.1;
+  const L = $('cine-bg'); if (!L) return;
+  L.style.setProperty('--px', (-cine.gx * 18).toFixed(1) + 'px'); L.style.setProperty('--py', (-cine.gy * 12).toFixed(1) + 'px');
+  if (Math.abs(dx) + Math.abs(dy) > 0.004) cine.raf = requestAnimationFrame(cineTick);
+}
+function cineStartMotion() { if (cineStartMotion.on) return; cineStartMotion.on = true; window.addEventListener('deviceorientation', cineOrient, { passive: true }); window.addEventListener('pointermove', cineMouse, { passive: true }); }
+function cineStopMotion() { cineStartMotion.on = false; window.removeEventListener('deviceorientation', cineOrient); window.removeEventListener('pointermove', cineMouse); cancelAnimationFrame(cine.raf); cine.raf = 0; }
+/* if the device can't keep ~40 fps with the effects, switch to light mode by itself */
+function cineFps() {
+  if (cine.fpsChecked || settings.cineLite != null) return; cine.fpsChecked = true;
+  let n = 0, t0 = 0, worst = 0, last = 0;
+  const step = (t) => { if (!t0) { t0 = last = t; } worst = Math.max(worst, t - last); last = t; n++; if (t - t0 < 2500) requestAnimationFrame(step); else { const fps = n / ((t - t0) / 1000); if (fps < 40 || worst > 120) { cine.lite = true; settings.cineLiteAuto = true; saveSettings(); cine.scene = ''; cineApply(); showToast('🎬 ئامێرەکەت کەمێک هێواشە — پاشبنەماکە سووک کرا بۆ ئەوەی خاو نەبێت', 'info'); } } };
+  setTimeout(() => requestAnimationFrame(step), 1500);
+}
+async function openCine() {
+  closeAllPanels(); openModal('modal-cine');
+  $('cine-on').classList.toggle('on', !!settings.cineOn); $('cine-lite').classList.toggle('on', cine.lite);
+  $('cine-where').value = settings.cineWhere || 'both';
+  const cur = settings.cineScene || 'auto';
+  $('cine-grid').innerHTML = `<button class="cine-card ${cur === 'auto' ? 'on' : ''}" data-cine="auto"><div class="cine-th auto"><span>🕰️</span></div><b>خۆکار بە پێی کات</b><small>بەیانی هەورامان · ڕۆژ قەڵا · شەو قەڵای شەو · نەورۆز ئاگر</small></button>` +
+    Object.entries(CINE).map(([k, c]) => `<button class="cine-card ${cur === k ? 'on' : ''}" data-cine="${k}"><div class="cine-th" data-th="${k}"><span>${c.ic}</span></div><b>${c.name}</b><small data-st="${k}"></small></button>`).join('');
+  for (const k of Object.keys(CINE)) {
+    const th = $('cine-grid').querySelector(`[data-th="${k}"]`), st = $('cine-grid').querySelector(`[data-st="${k}"]`);
+    const hit = cine.imgs[cineKey(k, (settings.cineVer || {})[k] || 1)] || ((await sharedGet(cineKey(k, (settings.cineVer || {})[k] || 1)).catch(() => null)) || {}).src;
+    if (hit) { th.style.backgroundImage = `url("${hit}")`; th.classList.add('has'); st.textContent = '✓ پاشەکەوت کراوە'; }
+    else st.textContent = 'دەست لێ بدە بۆ دابەزاندن (یەک جار)';
+  }
+}
+async function cineChoose(k) {
+  settings.cineScene = k; settings.cineOn = true; saveSettings();
+  document.querySelectorAll('.cine-card').forEach((b) => b.classList.toggle('on', b.dataset.cine === k)); $('cine-on').classList.add('on');
+  const real = k === 'auto' ? cineAuto() : k, th = $('cine-grid').querySelector(`[data-th="${real}"]`), st = $('cine-grid').querySelector(`[data-st="${real}"]`);
+  if (th && !th.classList.contains('has')) { th.classList.add('ai-shimmer'); if (st) st.textContent = '🎨 دەکێشرێت... (١٠–٢٠ چرکە)'; }
+  cine.scene = ''; await cineApply();
+  const src = cine.imgs[cineKey(real, (settings.cineVer || {})[real] || 1)];
+  if (th) { th.classList.remove('ai-shimmer'); if (src) { th.style.backgroundImage = `url("${src}")`; th.classList.add('has'); if (st) st.textContent = '✓ پاشەکەوت کراوە'; } else if (st) st.textContent = '⚠️ دانەبەزی — دووبارە هەوڵ بدەرەوە'; }
+}
+function initPart22a() {
+  p11Add(`
+#cine-bg{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background:#0c0704;contain:strict}
+html.cine-on{background:#0c0704}
+body.cine-on.cine-lib #bookshelf-view .glass-wood{background:rgba(22,14,8,.7);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+body.cine-on{background:transparent!important}
+body.cine-on.cine-lib #bookshelf-view,body.cine-on.cine-lib[data-theme] #bookshelf-view{background:transparent!important}
+body.cine-on.cine-lib .rm:not(.rm-classic){background:linear-gradient(180deg,rgba(14,8,4,.42),rgba(14,8,4,.72))!important;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+body.cine-on.cine-read #reader-view,body.cine-on.cine-read #stage-wrap{background:transparent!important}
+body.cine-on.cine-read #desk-scene{display:none}
+body.cine-on:not(.cine-lib):has(#reader-view.hidden) #cine-bg{visibility:hidden}
+body.cine-on:not(.cine-read):has(#reader-view:not(.hidden)) #cine-bg{visibility:hidden}
+.cine-img{position:absolute;inset:-4%;background:center/cover no-repeat;opacity:0;transition:opacity 1.6s ease;transform:translate3d(var(--px,0),var(--py,0),0) scale(1.06);will-change:transform}
+.cine-img.ready{opacity:1;animation:cineDrift 60s ease-in-out infinite alternate}
+@keyframes cineDrift{from{transform:translate3d(var(--px,0),var(--py,0),0) scale(1.06)}to{transform:translate3d(calc(var(--px,0) - 1.5%),var(--py,0),0) scale(1.12)}}
+.cine-shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,4,2,.28) 0,rgba(8,4,2,0) 30%,rgba(8,4,2,.12) 60%,rgba(8,4,2,.62) 100%)}
+body.cine-on:has(#reader-view:not(.hidden)) .cine-shade{background:radial-gradient(ellipse 70% 60% at 50% 50%,rgba(8,4,2,.35),rgba(8,4,2,.72))}
+.cine-rays{position:absolute;inset:-30% -10% 20% 20%;background:repeating-conic-gradient(from 200deg at 78% 18%,rgba(255,214,140,.16) 0 4deg,transparent 4deg 11deg);mix-blend-mode:screen;opacity:.55;transform-origin:78% 18%;animation:cineRays 18s ease-in-out infinite alternate}
+@keyframes cineRays{from{transform:rotate(-3deg);opacity:.35}to{transform:rotate(3deg);opacity:.65}}
+.cine-glow{position:absolute;left:0;right:0;bottom:0;height:55%;background:radial-gradient(ellipse 60% 70% at 50% 100%,rgba(255,120,40,.35),transparent 70%);animation:cineGlow 3.2s ease-in-out infinite alternate}
+@keyframes cineGlow{from{opacity:.6}to{opacity:1}}
+.cine-stars{position:absolute;inset:0 0 45% 0;background-image:radial-gradient(1.2px 1.2px at 12% 18%,#fff,transparent),radial-gradient(1px 1px at 28% 8%,#fff,transparent),radial-gradient(1.4px 1.4px at 44% 22%,#fff,transparent),radial-gradient(1px 1px at 63% 12%,#fff,transparent),radial-gradient(1.3px 1.3px at 79% 26%,#fff,transparent),radial-gradient(1px 1px at 91% 9%,#fff,transparent),radial-gradient(1px 1px at 6% 34%,#fff,transparent),radial-gradient(1.2px 1.2px at 55% 36%,#fff,transparent);animation:cineTw 4s ease-in-out infinite alternate}
+.cine-stars.b{background-position:7% 5%;animation-delay:-2s;opacity:.7}@keyframes cineTw{from{opacity:.25}to{opacity:.9}}
+.cine-lights{position:absolute;inset:35% 25% 30% 25%;background-image:radial-gradient(3px 3px at 30% 40%,#ffd48a,transparent),radial-gradient(3px 3px at 52% 35%,#ffd48a,transparent),radial-gradient(2px 2px at 64% 50%,#ffd48a,transparent),radial-gradient(3px 3px at 42% 60%,#ffd48a,transparent),radial-gradient(2px 2px at 72% 62%,#ffd48a,transparent);animation:cineTw 2.6s ease-in-out infinite alternate}
+.cine-mist{position:absolute;left:-30%;right:-30%;bottom:8%;height:36%;background:radial-gradient(ellipse 30% 40% at 30% 60%,rgba(235,225,215,.28),transparent 70%),radial-gradient(ellipse 35% 45% at 72% 55%,rgba(235,225,215,.22),transparent 70%);animation:cineMist 70s linear infinite alternate;will-change:transform}
+.cine-mist.b{bottom:20%;opacity:.7;animation-duration:95s;animation-direction:alternate-reverse}
+@keyframes cineMist{from{transform:translate3d(-8%,0,0)}to{transform:translate3d(8%,0,0)}}
+.cine-smoke{position:absolute;width:26px;height:26px;border-radius:50%;background:radial-gradient(circle,rgba(230,220,210,.32),transparent 70%);animation:cineSmoke 9s ease-out infinite;animation-delay:var(--d);will-change:transform,opacity}
+@keyframes cineSmoke{0%{transform:translate3d(0,0,0) scale(.6);opacity:0}15%{opacity:.8}100%{transform:translate3d(18px,-120px,0) scale(3.2);opacity:0}}
+.cine-birds{position:absolute;top:18%;left:0;display:flex;flex-direction:column;animation:cineFly 34s linear infinite;will-change:transform}
+.cine-birds svg{width:22px;height:9px;animation:cineFlap .7s ease-in-out infinite alternate;animation-delay:var(--d)}
+@keyframes cineFly{from{transform:translate3d(-60px,20px,0)}to{transform:translate3d(110vw,-40px,0)}}@keyframes cineFlap{to{transform:scaleY(-.6)}}
+.cine-ember{position:absolute;bottom:-10px;width:var(--s);height:var(--s);border-radius:50%;background:#ffb347;box-shadow:0 0 6px 2px rgba(255,140,40,.7);animation:cineEmber var(--t) linear infinite;animation-delay:var(--d);will-change:transform,opacity}
+@keyframes cineEmber{0%{transform:translate3d(0,0,0);opacity:0}10%{opacity:1}100%{transform:translate3d(var(--x),-80vh,0);opacity:0}}
+body.cine-lite .cine-img.ready,body.cine-lite .cine-rays,body.cine-lite .cine-glow,body.cine-lite .cine-stars,body.cine-lite .cine-lights{animation:none}
+body.cine-on:has(#reader-view:not(.hidden)) #cine-bg *{animation-play-state:paused}
+body.cine-on.cine-read:not(.cine-lite):has(#reader-view:not(.hidden)) #cine-bg .cine-img.ready{animation-play-state:running}
+@media (prefers-reduced-motion:reduce){#cine-bg *{animation:none!important}}
+#cine-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.cine-card{text-align:right;padding:6px;border-radius:14px;border:1px solid rgba(212,175,55,.22);background:rgba(255,255,255,.03)}.cine-card.on{border-color:#d4af37;background:rgba(212,175,55,.18)}
+.cine-card b{display:block;font-size:13px;margin-top:5px}.cine-card small{display:block;font-size:10.5px;opacity:.7;line-height:1.5}
+.cine-th{aspect-ratio:16/9;border-radius:10px;background:#1b1208 center/cover;display:grid;place-items:center;font-size:28px}.cine-th.has span{display:none}.cine-th.auto{background:linear-gradient(135deg,#2a1640,#b8483a,#f2a04e)}
+`, p11Modal('modal-cine', '🎬 پاشبنەمای سینەمایی', `<div class="hd-grid"><button class="hd-row" id="cine-on"><span class="hd-ic">🎬</span><span><b>پاشبنەمای سینەمایی</b><small>وێنەیەکی ڕاستەقینەیی کە لەگەڵ سوڕاندنی iPad دەجوڵێت، لەگەڵ تیشکی خۆر، تەم، دووکەڵ و ئەستێرە</small></span><i class="hd-sw"></i></button>
+  <button class="hd-row" id="cine-lite"><span class="hd-ic">🪶</span><span><b>شێوەی سووک (بۆ iPadی کۆن)</b><small>تەنها وێنەکە، بێ جوڵەی زیادە — بۆ ئامێری هێواش خۆکارانە هەڵدەبێت</small></span><i class="hd-sw"></i></button></div>
+  <label class="text-[12.5px] flex items-center gap-2">لە کوێ؟ <select id="cine-where" class="field !py-1 !text-[12.5px] flex-1"><option value="both">کتێبخانە و خوێندنەوە</option><option value="lib">تەنها کتێبخانە</option><option value="read">تەنها کاتی خوێندنەوە</option></select></label>
+  <div id="cine-grid"></div><div class="flex gap-2 justify-center"><button class="rb !py-1" id="cine-new">🎲 وەشانێکی تری ئەم دیمەنە بکێشە</button></div>
+  <p class="text-[10.5px] opacity-55 text-center">وێنەکان یەک جار بە Pollinations (خۆڕایی) دەکێشرێن و لەسەر ئامێرەکەت هەڵدەگیرێن؛ دواتر بێ ئینتەرنێتیش کار دەکەن. AI دروستی کردوون، شوێنی ڕاستەقینە نین.</p>`, true));
+
+  cine.lite = settings.cineLite != null ? !!settings.cineLite : !!settings.cineLiteAuto || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) || (navigator.deviceMemory && navigator.deviceMemory <= 2) || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('cine-on').addEventListener('click', async () => { settings.cineOn = !settings.cineOn; saveSettings(); $('cine-on').classList.toggle('on', settings.cineOn); cine.scene = ''; await cineApply(); });
+  $('cine-lite').addEventListener('click', () => { cine.lite = !cine.lite; settings.cineLite = cine.lite; saveSettings(); $('cine-lite').classList.toggle('on', cine.lite); cine.scene = ''; cineApply(); });
+  $('cine-where').addEventListener('change', (e) => { settings.cineWhere = e.target.value; saveSettings(); cineApply(); });
+  $('cine-grid').addEventListener('click', (e) => { const b = e.target.closest('[data-cine]'); if (b) cineChoose(b.dataset.cine); });
+  $('cine-new').addEventListener('click', async () => { const k = cinePick(); settings.cineVer = settings.cineVer || {}; settings.cineVer[k] = ((settings.cineVer[k] || 1) % 9) + 1; saveSettings(); cine.scene = ''; showToast('🎲 وەشانێکی نوێ دەکێشرێت...', 'info'); await cineApply(); openCine(); });
+  // time of day: re-check every 10 minutes (nothing runs in between)
+  setInterval(() => { if (settings.cineOn && (settings.cineScene || 'auto') === 'auto' && cineAuto() !== cine.scene && !document.hidden) cineApply(); }, 600000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && settings.cineOn && cineAuto() !== cine.scene && (settings.cineScene || 'auto') === 'auto') cineApply(); });
+  if (settings.cineOn) setTimeout(cineApply, 300);
+
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-cine" class="smart-tile"><span>🎬</span>پاشبنەمای سینەمایی</button>');
+  const t = $('smart-cine'); if (t) t.addEventListener('click', () => { closeAllPanels(); openCine(); });
+  FX.push({ id: 'cine', ic: '🎬', t: 'پاشبنەمای سینەمایی — قەڵا، هەورامان، نەورۆز', cat: 'room', run: '#smart-cine', book: 0, kw: 'background wallpaper cinematic citadel newroz hawraman پاشبنەما قەڵا' });
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
