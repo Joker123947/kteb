@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 05:38';
+    window.__APP_BUILD__ = '2026-11-29 14:35';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8588,6 +8588,9 @@ function initFeatures() {
   try { initPart20a(); } catch (e) { console.error('initPart20a', e); }
   try { initPart20b(); } catch (e) { console.error('initPart20b', e); }
   try { initPart20c(); } catch (e) { console.error('initPart20c', e); }
+  try { initPart21a(); } catch (e) { console.error('initPart21a', e); }
+  try { initPart21b(); } catch (e) { console.error('initPart21b', e); }
+  try { initPart21c(); } catch (e) { console.error('initPart21c', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -27166,6 +27169,811 @@ function initPart20c() {
     const rdS = USET.find((x) => x[0] === 'read');
     rdS[2].push(['hwAuto', 'toggle', '✍️ دەستنووسی قەڵەم خۆکارانە بخوێنەرەوە (Gemini)', null, true], ['feSleepSecs', 'select', '😴 پاسەوانی خەو: دوای چەند چرکە چاوداخستن', [['8', '٨ چرکە'], ['12', '١٢ چرکە'], ['20', '٢٠ چرکە'], ['40', '٤٠ چرکە']], '12'], ['stCont', 'toggle', '🎧 شانۆی سێ‌ڕەهەندی لە لاپەڕەی داهاتوو بەردەوام بێت', null, true]);
   } catch (e) { console.warn('k20 uset', e); }
+}
+
+/* =====================================================================
+   PART 21a — 🎭 TABLE READ (you play a role) · 👥 BOOK CLUB ·
+              🧑‍🏫 TEACH A CHILD (Feynman)
+   ===================================================================== */
+
+/* ---------- 🎤 a reusable "listen for one spoken turn" helper (on top of micOpen) ---------- */
+const vtl = { on: false, utt: [], pre: [], spkT: 0, quietT: 0, cb: null, lv: 0, busy: false, hold: false, quiet: 750, minLen: 380, onBarge: null, speaking: false };
+async function vtOpen(cb, opts = {}) {
+  vtClose();
+  Object.assign(vtl, { on: true, utt: [], pre: [], spkT: 0, quietT: 0, cb, quiet: opts.quiet || 750, minLen: opts.minLen || 380, onBarge: opts.onBarge || null, speaking: false, hold: false, owner: opts.owner || '', onGone: opts.onGone || null });
+  await micOpen(vtFrame);
+}
+function vtClose() { vtl.on = false; vtl.cb = null; try { micClose(); } catch {} }
+function vtFrame(pcm, lv) {
+  if (!vtl.on) return;
+  if (vtl.owner) { const m = $(vtl.owner); if (!m || m.classList.contains('hidden')) { const f = vtl.onGone; vtl.owner = ''; setTimeout(() => { vtClose(); if (f) f(); }, 0); return; } }
+  if (vtl.hold) return;
+  vtl.lv = lv;
+  const now = Date.now(), th = Math.max(0.018, mic.noise * (vtl.speaking ? 6 : 3.2));
+  if (!vtl.spkT) mic.noise = mic.noise * 0.99 + Math.min(lv, 0.04) * 0.01;
+  vtl.pre.push(pcm); if (vtl.pre.length > 3) vtl.pre.shift();
+  if (lv > th) {
+    if (!vtl.spkT) { vtl.spkT = now; vtl.utt = vtl.pre.slice(); }
+    vtl.quietT = 0;
+    if (vtl.speaking && vtl.onBarge && now - vtl.spkT > 350) { vtl.speaking = false; try { vtl.onBarge(); } catch {} }
+  } else if (vtl.spkT && !vtl.quietT) vtl.quietT = now;
+  if (vtl.spkT) vtl.utt.push(pcm);
+  const done = vtl.spkT && ((vtl.quietT && now - vtl.quietT > vtl.quiet) || now - vtl.spkT > 14000);
+  if (done) {
+    const len = (vtl.quietT || now) - vtl.spkT, ch = vtl.utt; vtl.spkT = 0; vtl.quietT = 0; vtl.utt = [];
+    if (len > vtl.minLen && vtl.cb) { try { vtl.cb(ch, len); } catch (e) { console.warn('vt', e); } }
+  }
+}
+function vtMeter(el) { if (el) el.style.setProperty('--lv', Math.min(1, vtl.lv * 12).toFixed(2)); }
+async function k21Say(text, type) { vtl.speaking = true; try { await vxSpeak(text, type); } finally { vtl.speaking = false; } }
+
+/* =====================================================================
+   🎭 TABLE READ — the page becomes a script. Pick a role: when it's your
+   line it lights up and the app waits for you to read it aloud; the others
+   answer in their own voices.
+   ===================================================================== */
+const trd = { lines: [], cast: [], me: '', i: 0, on: false, tok: 0, page: 0, mine: 0, secs: 0 };
+async function openTableRead() {
+  if (!k19Need()) return;
+  if (!k19AiOk()) { showToast('🎭 کلیلی Gemini پێویستە', 'error'); return; }
+  closeAllPanels(); openModal('modal-trd'); trdStop();
+  const B = $('trd-body'); B.innerHTML = '<div class="ai-shimmer text-center py-6">🎭 دەق دەکرێتە سیناریۆ...</div>';
+  const p = p14Cur(); trd.page = p;
+  const text = ((await p14Page(p)) + '\n' + (state.single ? '' : await p14Page(p + 1))).trim().slice(0, 4200);
+  if (text.length < 60) { B.innerHTML = '<div class="bb-empty">ئەم لاپەڕەیە دەقی تێدا نییە.</div>'; return; }
+  try {
+    const key = 'trd|' + aiHash(text), hit = await sharedGet(key);
+    const r = hit && hit.v ? hit.v : aiJ(await aiCall({ json: true, kind: 'fast', prompt: `Turn this book passage into a TABLE-READ SCRIPT, keeping the ORIGINAL WORDS in order (do not summarise, do not translate). Narration → "narrator"; every spoken line → the character who says it.\n"""${text}"""\nJSON: {"cast":[{"name":"","g":"m|f","age":"child|young|adult|old"}],"lines":[{"who":"narrator|name","text":""}]}` }));
+    if (!hit) sharedPut({ id: key, v: r, t: Date.now() }).catch(() => {});
+    trd.cast = (r.cast || []).filter((c) => c && c.name).slice(0, 6); trd.lines = (r.lines || []).filter((l) => l && l.text).map((l) => ({ who: String(l.who || 'narrator'), text: String(l.text) }));
+    if (!trd.lines.length) throw new Error('empty');
+    const roles = [{ name: 'narrator', label: '🎙️ گێڕەرەوە' }].concat(trd.cast.map((c) => ({ name: c.name, label: (c.g === 'f' ? '👩 ' : '👨 ') + c.name })));
+    B.innerHTML = `<div class="text-[12.5px] opacity-80">تۆ دەبیتە کێ؟</div><div class="trd-roles">${roles.map((x) => `<button data-trd-me="${escapeHtml(x.name)}">${escapeHtml(x.label)}<small>${toKuDigits(trd.lines.filter((l) => l.who === x.name).length)} دێڕ</small></button>`).join('')}</div>
+      <div class="trd-script">${trd.lines.map((l, i) => `<div class="trd-l" data-i="${i}" data-who="${escapeHtml(l.who)}"><b>${escapeHtml(l.who === 'narrator' ? 'گێڕەرەوە' : l.who)}</b><span dir="auto">${escapeHtml(l.text)}</span></div>`).join('')}</div>`;
+  } catch (e) { B.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(aiFriendlyError(e))}</div>`; }
+}
+function trdType(who) {
+  if (who === 'narrator') return 'n';
+  const c = trd.cast.find((x) => x.name === who); if (!c) return 'n';
+  const same = trd.cast.filter((x) => x.g === c.g), k = same.indexOf(c);
+  if (c.age === 'child') return 'c'; if (c.age === 'old') return c.g === 'f' ? 'of' : 'o';
+  return c.g === 'f' ? (k % 2 ? 'f2' : 'f') : (k % 2 ? 'm2' : 'm');
+}
+async function trdStart(me) {
+  trd.me = me; trd.i = 0; trd.on = true; trd.mine = 0; trd.secs = 0; const tok = ++trd.tok;
+  document.querySelectorAll('[data-trd-me]').forEach((b) => b.classList.toggle('on', b.dataset.trdMe === me));
+  document.querySelectorAll('.trd-l').forEach((l) => l.classList.toggle('me', l.dataset.who === me));
+  $('trd-bar').classList.add('show');
+  try { await vtOpen(() => {}, { quiet: 900, owner: 'modal-trd', onGone: trdStop }); } catch (e) { showToast(typeof kuMicWhy === 'function' ? kuMicWhy(e) : '🎤 مایکرۆفۆن نەکرایەوە', 'error'); trdStop(); return; }
+  while (trd.on && tok === trd.tok && trd.i < trd.lines.length) {
+    const l = trd.lines[trd.i], el = document.querySelector(`.trd-l[data-i="${trd.i}"]`);
+    document.querySelectorAll('.trd-l.cur').forEach((x) => x.classList.remove('cur')); if (el) { el.classList.add('cur'); el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+    if (l.who === me) {
+      $('trd-hint').textContent = '🎤 نۆرەی تۆیە — بە دەنگی بەرز بیخوێنەوە';
+      const t0 = Date.now(), words = l.text.split(/\s+/).length;
+      await new Promise((res) => { trd.next = res; vtl.cb = (ch, len) => { if (len > Math.min(900, words * 160)) res(); }; vtl.hold = false; trd.tm = setTimeout(res, Math.max(9000, words * 900)); });
+      clearTimeout(trd.tm); vtl.cb = null; trd.mine++; trd.secs += (Date.now() - t0) / 1000;
+      if (el) el.classList.add('done');
+    } else {
+      $('trd-hint').textContent = `🔊 ${l.who === 'narrator' ? 'گێڕەرەوە' : l.who}...`;
+      vtl.hold = true; await vxSpeak(l.text, trdType(l.who)); vtl.hold = false;
+    }
+    if (tok !== trd.tok) return;
+    trd.i++;
+  }
+  if (tok === trd.tok && trd.i >= trd.lines.length) {
+    const wpm = trd.secs ? Math.round(trd.lines.filter((l) => l.who === me).reduce((a, l) => a + l.text.split(/\s+/).length, 0) / trd.secs * 60) : 0;
+    $('trd-hint').innerHTML = `👏 دیمەنەکە تەواو بوو! ${toKuDigits(trd.mine)} دێڕت خوێندەوە${wpm ? ` · خێرایی ${toKuDigits(wpm)} وشە لە خولەکێکدا` : ''}`;
+    try { audioEngine.playChime && audioEngine.playChime(); } catch {}
+    trd.on = false; vtClose();
+  }
+}
+function trdStop() { trd.on = false; trd.tok++; clearTimeout(trd.tm); if (trd.next) trd.next(); vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); const b = $('trd-bar'); if (b) b.classList.remove('show'); }
+
+/* =====================================================================
+   👥 BOOK CLUB — three readers around a table: one loves everything,
+   one is a sharp critic, one asks strange questions. They talk about
+   what you've read; you can jump in by voice or text, anytime.
+   ===================================================================== */
+const BC_PEOPLE = [{ id: 'A', name: 'ڕۆژان', ic: '🥰', role: 'loves the book, warm, finds beauty everywhere', type: 'f' }, { id: 'B', name: 'هێمن', ic: '🧐', role: 'a sharp, honest critic who questions choices and weak spots', type: 'm2' }, { id: 'C', name: 'دلێر', ic: '🤔', role: 'curious and playful, asks surprising "what if" questions', type: 'm' }];
+const bc = { on: false, hist: [], tok: 0, busy: false, ctx: '' };
+async function openClub() {
+  if (!k19Need()) return;
+  if (!k19AiOk()) { showToast('👥 کلیلی Gemini پێویستە', 'error'); return; }
+  closeAllPanels(); openModal('modal-bc'); bcStop();
+  bc.hist = []; $('bc-chat').innerHTML = ''; bc.on = true; const tok = ++bc.tok;
+  bc.ctx = await p14Text(Math.max(1, k17ShieldMax() - 30), k17ShieldMax(), 10000);
+  bcSeat('');
+  try { await vtOpen(bcHeard, { quiet: 850, owner: 'modal-bc', onGone: bcStop, onBarge: () => { vx.tok++; try { stopAllSpeech(); } catch {} bcNote('✋ قسەکەت دەبیسترێت...'); } }); }
+  catch { bcNote('🎤 مایکرۆفۆن نییە — دەتوانیت بنووسیت'); }
+  if (tok === bc.tok) bcTurn(null);
+}
+function bcSeat(who) { document.querySelectorAll('.bc-seat').forEach((s) => s.classList.toggle('talk', s.dataset.who === who)); }
+function bcNote(t) { $('bc-hint').textContent = t; }
+function bcAdd(who, text) {
+  const P = BC_PEOPLE.find((p) => p.id === who), C = $('bc-chat');
+  C.insertAdjacentHTML('beforeend', `<div class="bc-msg ${who === 'me' ? 'me' : ''}"><b>${who === 'me' ? '🙋 تۆ' : `${P.ic} ${P.name}`}</b><span dir="auto">${escapeHtml(text)}</span></div>`);
+  C.scrollTop = C.scrollHeight;
+}
+async function bcHeard(chunks) { if (!bc.on || bc.busy) return; bcTurn({ audio: pcmWavB64(chunks) }); }
+async function bcTurn(you) {
+  if (bc.busy) return; bc.busy = true; const tok = ++bc.tok; vx.tok++; try { stopAllSpeech(); } catch {}
+  bcNote('💭 ...'); $('bc-table').classList.add('think');
+  try {
+    const hist = bc.hist.slice(-16).map((h) => `${h.who === 'me' ? 'Reader' : BC_PEOPLE.find((p) => p.id === h.who).name}: ${h.t}`).join('\n');
+    const parts = [];
+    if (you && you.audio) parts.push({ inline_data: { mime_type: 'audio/wav', data: you.audio } });
+    parts.push({ text: `A lively BOOK CLUB about «${state.activeBook.title}» with three members and the reader:\n${BC_PEOPLE.map((p) => `${p.id} = ${p.name}: ${p.role}`).join('\n')}\nThey have read exactly what the reader has read (below) — never anything later.\n"""${bc.ctx}"""\n${hist ? 'Conversation so far:\n' + hist : 'Start the meeting: greet the reader («' + (settings.readerName || 'هاوڕێ') + '»), then discuss.'}\n${you ? (you.audio ? 'The attached audio is what the reader just said — understand it (Kurdish, Arabic or English) and react to it directly.' : `The reader just said: «${you.text}» — react to it directly.`) : ''}\nWrite the next 3–5 short spoken turns between the members (they may agree, argue, joke), and end with ONE member asking the reader a direct question. Kurdish Sorani, natural speech, each turn 1–2 sentences.\nJSON: {"heard":"what the reader said (if audio)","turns":[{"who":"A|B|C","text":""}]}` });
+    const r = aiJ(await aiCall({ json: true, kind: 'fast', parts }));
+    if (tok !== bc.tok || !bc.on) return;
+    if (you) { const t = you.text || String(r.heard || '').trim(); if (t) { bc.hist.push({ who: 'me', t }); bcAdd('me', t); } }
+    $('bc-table').classList.remove('think');
+    bc.busy = false;
+    for (const t of (r.turns || []).filter((x) => x && x.text && BC_PEOPLE.some((p) => p.id === x.who))) {
+      if (tok !== bc.tok || !bc.on) return;
+      bc.hist.push({ who: t.who, t: String(t.text) }); bcAdd(t.who, String(t.text)); bcSeat(t.who); bcNote('');
+      await k21Say(String(t.text), BC_PEOPLE.find((p) => p.id === t.who).type);
+    }
+    if (tok === bc.tok) { bcSeat('me'); bcNote('🎤 نۆرەی تۆیە — قسە بکە یان بنووسە'); }
+  } catch (e) { bcNote('⚠️ ' + aiFriendlyError(e)); }
+  finally { if (tok === bc.tok) { bc.busy = false; $('bc-table').classList.remove('think'); } }
+}
+function bcStop() { bc.on = false; bc.tok++; bc.busy = false; vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); }
+
+/* =====================================================================
+   🧑‍🏫 TEACH A CHILD — a curious child asks you to explain what you read.
+   You explain by voice; the child asks "why?" where it is unclear. At the
+   end you see how well you understood, what you missed and what was off.
+   ===================================================================== */
+const tk = { on: false, hist: [], tok: 0, busy: false, ctx: '', ch: null, turns: 0, cover: 0 };
+async function openTeach() {
+  if (!k19Need()) return;
+  if (!k19AiOk()) { showToast('🧑‍🏫 کلیلی Gemini پێویستە', 'error'); return; }
+  closeAllPanels(); openModal('modal-tk'); tkStop();
+  const cur = p14Cur(), rs = chapterRanges().filter((r) => r.from <= cur);
+  tk.ch = rs.length ? rs[rs.length - 1] : { from: 1, to: cur, title: '' };
+  if (tk.ch.to > cur && rs.length > 1 && cur - tk.ch.from < 3) tk.ch = rs[rs.length - 2];
+  tk.ch = { ...tk.ch, to: Math.min(tk.ch.to, k17ShieldMax()) };
+  tk.ctx = await p14Text(tk.ch.from, tk.ch.to, 12000); tk.hist = []; tk.turns = 0; tk.cover = 0; tk.on = true;
+  $('tk-chat').innerHTML = ''; $('tk-res').innerHTML = ''; tkMeter(0); $('tk-end').disabled = false;
+  $('tk-ch').textContent = `${tk.ch.title || ''} · ل ${toKuDigits(tk.ch.from)}–${toKuDigits(tk.ch.to)}`;
+  const hello = `سڵاو! من نازدارم، تەمەنم حەوت ساڵە 😊 بیستوومە تۆ ئەم بەشەی «${state.activeBook.title}»ت خوێندووە. تکایە بۆم باس بکە چی ڕوویدا؟ من هیچ نازانم!`;
+  tkAdd('kid', hello);
+  try { await vtOpen((ch) => { if (!tk.busy && tk.on) tkTurn({ audio: pcmWavB64(ch) }); }, { quiet: 1200, minLen: 600, owner: 'modal-tk', onGone: tkStop }); } catch { $('tk-hint').textContent = '🎤 مایکرۆفۆن نییە — دەتوانیت بنووسیت'; }
+  await k21Say(hello, 'c');
+  $('tk-hint').textContent = '🎤 بە دەنگ بۆی ڕوون بکەرەوە (یان بنووسە)';
+}
+function tkAdd(who, text) { const C = $('tk-chat'); C.insertAdjacentHTML('beforeend', `<div class="bc-msg ${who === 'me' ? 'me' : 'kid'}"><b>${who === 'me' ? '🙋 تۆ' : '👧 نازدار'}</b><span dir="auto">${escapeHtml(text)}</span></div>`); C.scrollTop = C.scrollHeight; }
+function tkMeter(v) { tk.cover = clamp(Math.round(v), 0, 100); $('tk-meter').style.setProperty('--v', tk.cover + '%'); $('tk-meter').querySelector('b').textContent = toKuDigits(tk.cover) + '٪'; }
+async function tkTurn(you) {
+  if (tk.busy) return; tk.busy = true; const tok = ++tk.tok; $('tk-kid').classList.add('think');
+  try {
+    const hist = tk.hist.slice(-14).map((h) => `${h.me ? 'Reader' : 'Child'}: ${h.t}`).join('\n');
+    const parts = []; if (you.audio) parts.push({ inline_data: { mime_type: 'audio/wav', data: you.audio } });
+    parts.push({ text: `You are Nazdar, a curious 7-year-old Kurdish girl. The reader is explaining to you this part of «${state.activeBook.title}» (pages ${tk.ch.from}–${tk.ch.to}). You secretly know the text:\n"""${tk.ctx}"""\nConversation:\n${hist}\n${you.audio ? 'The attached audio is the reader\'s explanation — understand it.' : 'Reader: ' + you.text}\nReact like a child (short, cute, honest), and ask ONE "why/how/what happened then" question about an important point the reader has NOT explained well yet (or got wrong). Also estimate how much of the important content the reader has covered so far (0–100).\nKurdish Sorani. JSON: {"heard":"what the reader said","reply":"","cover":0}` });
+    const r = aiJ(await aiCall({ json: true, kind: 'fast', parts }));
+    if (tok !== tk.tok || !tk.on) return;
+    const said = you.text || String(r.heard || ''); if (said) { tk.hist.push({ me: true, t: said }); tkAdd('me', said); }
+    tk.turns++; tkMeter(Math.max(tk.cover, Number(r.cover) || 0));
+    const reply = String(r.reply || ''); if (reply) { tk.hist.push({ me: false, t: reply }); tkAdd('kid', reply); $('tk-kid').classList.remove('think'); tk.busy = false; await k21Say(reply, 'c'); }
+    if (tk.turns >= 5 || tk.cover >= 90) $('tk-hint').textContent = '✅ ئەگەر تەواوت کرد، «ئەنجام» دابگرە';
+  } catch (e) { $('tk-hint').textContent = '⚠️ ' + aiFriendlyError(e); }
+  finally { tk.busy = false; $('tk-kid').classList.remove('think'); }
+}
+async function tkFinish() {
+  if (!tk.hist.some((h) => h.me)) { showToast('سەرەتا شتێک بۆ نازدار ڕوون بکەرەوە 🙂', 'info'); return; }
+  vtClose(); vx.tok++; try { stopAllSpeech(); } catch {} tk.on = false; $('tk-end').disabled = true;
+  const R = $('tk-res'); R.innerHTML = '<div class="ai-shimmer text-center py-4">📝 ...</div>';
+  try {
+    const r = aiJ(await aiCall({ json: true, kind: 'fast', prompt: `The reader explained pages ${tk.ch.from}–${tk.ch.to} of «${state.activeBook.title}» to a child. Text:\n"""${tk.ctx}"""\nWhat the reader said:\n${tk.hist.filter((h) => h.me).map((h) => '- ' + h.t).join('\n')}\nGrade their understanding fairly and kindly. Kurdish Sorani JSON: {"score":0-100,"got":["key points they explained well"],"missed":["important points they did not mention"],"wrong":["anything they got wrong, with the correct version"],"tip":"one tip"}` }));
+    const sc = clamp(Number(r.score) || 0, 0, 100), L = (a, ic) => (a || []).map((x) => `<li>${ic} ${escapeHtml(String(x))}</li>`).join('');
+    R.innerHTML = `<div class="tk-score" style="--v:${sc}%"><b>${toKuDigits(sc)}</b><small>لە ١٠٠</small></div><ul class="tk-list">${L(r.got, '✅')}${L(r.missed, '🟡')}${L(r.wrong, '❌')}</ul>${r.tip ? `<div class="tk-tip">💡 ${escapeHtml(r.tip)}</div>` : ''}`;
+    const bs = state.bookState; bs.teach = bs.teach || {}; bs.teach[tk.ch.from] = { score: sc, at: Date.now() }; storage.saveBookState(bs);
+    await k21Say(sc >= 80 ? 'ئاااا! ئێستا تێگەیشتم! زۆر سوپاس، تۆ مامۆستایەکی باشیت!' : sc >= 50 ? 'باشە، زۆربەیم تێگەیشت، بەڵام هەندێک شت هێشتا بۆم ڕوون نییە.' : 'هممم... هێشتا تێنەگەیشتم. دەتوانیت جارێکی تر بیخوێنیتەوە و دووبارە بۆم باس بکەیت؟', 'c');
+  } catch (e) { R.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(aiFriendlyError(e))}</div>`; }
+}
+function tkStop() { tk.on = false; tk.tok++; tk.busy = false; vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); }
+
+function initPart21a() {
+  p11Add(`
+.trd-roles{display:flex;flex-wrap:wrap;gap:6px}.trd-roles button{display:flex;flex-direction:column;align-items:center;padding:8px 12px;border-radius:14px;border:1px solid rgba(212,175,55,.3);font-size:13px}.trd-roles button small{font-size:10.5px;opacity:.65}.trd-roles button.on{background:rgba(212,175,55,.3);border-color:#d4af37;color:#fff}
+.trd-script{max-height:48vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;background:radial-gradient(120% 90% at 50% 0%,#fbf3df,#ead7aa);color:#3b2a12}
+.trd-l{padding:6px 10px;border-radius:10px;transition:background .3s,box-shadow .3s;line-height:1.8}.trd-l b{display:block;font-size:11px;letter-spacing:.5px;color:#8a5a1a}.trd-l span{font-family:Amiri,serif;font-size:16px}
+.trd-l[data-who=narrator] span{font-style:italic;opacity:.85}.trd-l.me{border-inline-start:4px solid #b8860b;background:rgba(184,134,11,.08)}
+.trd-l.cur{background:rgba(250,204,21,.35);box-shadow:0 0 0 2px #b8860b}.trd-l.me.cur{animation:trdPulse 1.4s ease-in-out infinite}.trd-l.done{opacity:.6}
+@keyframes trdPulse{50%{box-shadow:0 0 0 4px rgba(184,134,11,.5)}}
+#trd-bar{display:none;align-items:center;gap:8px;justify-content:space-between}#trd-bar.show{display:flex}#trd-hint{font-size:13px;color:#fde68a}
+#bc-table{position:relative;height:190px;border-radius:50%/40%;margin:6px auto 40px;width:min(420px,100%);background:radial-gradient(ellipse at 50% 45%,#6b4423,#3b2414 70%);box-shadow:inset 0 -10px 30px rgba(0,0,0,.5),0 10px 30px rgba(0,0,0,.4)}
+#bc-table::after{content:'📖';position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);font-size:34px;opacity:.85}
+.bc-seat{position:absolute;display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);transition:transform .3s}.bc-seat i{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:30px;background:#2a1b0e;border:2px solid #d4af37}.bc-seat b{font-size:11.5px;margin-top:2px;background:rgba(15,9,4,.8);padding:0 7px;border-radius:7px}
+.bc-seat.talk{transform:translate(-50%,-50%) scale(1.15)}.bc-seat.talk i{box-shadow:0 0 0 5px rgba(253,230,138,.3),0 0 24px rgba(253,230,138,.7)}
+#bc-table.think .bc-seat:not([data-who=me]) i{animation:bcThink 1.2s ease-in-out infinite}@keyframes bcThink{50%{transform:translateY(-4px)}}
+#bc-chat,#tk-chat{max-height:34vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px}
+.bc-msg{max-width:88%;padding:7px 11px;border-radius:14px;background:rgba(255,255,255,.06);font-size:13.5px;line-height:1.75}.bc-msg b{display:block;font-size:11px;opacity:.8}.bc-msg.me{align-self:flex-start;background:rgba(22,163,74,.2)}.bc-msg.kid{background:rgba(236,72,153,.14)}
+#bc-hint,#tk-hint{font-size:12.5px;color:#fde68a;text-align:center;min-height:18px}
+#tk-kid{font-size:64px;text-align:center;transition:transform .3s}#tk-kid.think{animation:bcThink 1s ease-in-out infinite}
+#tk-meter{position:relative;height:16px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}#tk-meter i{position:absolute;inset:0;width:var(--v,0%);background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .6s}#tk-meter b{position:relative;display:block;text-align:center;font-size:11px;line-height:16px}
+.tk-score{width:110px;height:110px;margin:6px auto;border-radius:50%;display:grid;place-items:center;align-content:center;background:conic-gradient(#22c55e var(--v),rgba(255,255,255,.08) 0)}.tk-score b{font-size:32px;line-height:1}.tk-score small{font-size:11px;opacity:.7}
+.tk-list{display:flex;flex-direction:column;gap:5px;font-size:13px;line-height:1.7}.tk-tip{padding:8px 12px;border-radius:12px;background:rgba(212,175,55,.14);font-size:13px}
+.k21-in{display:flex;gap:6px}.k21-in input{flex:1;min-width:0}
+`, p11Modal('modal-trd', '🎭 خوێندنەوەی شانۆیی', `<div id="trd-body" class="space-y-2"></div><div id="trd-bar"><span id="trd-hint"></span><span class="flex gap-1"><button class="rb !py-1" id="trd-next">⏭ دێڕی داهاتوو</button><button class="rb !py-1" id="trd-stop">⏹</button></span></div>`, true) +
+  p11Modal('modal-bc', '👥 کۆڕی کتێب', `<div id="bc-table">${BC_PEOPLE.map((p, i) => `<div class="bc-seat" data-who="${p.id}" style="left:${[18, 50, 82][i]}%;top:${[42, 8, 42][i]}%"><i>${p.ic}</i><b>${p.name}</b></div>`).join('')}<div class="bc-seat" data-who="me" style="left:50%;top:94%"><i>🙋</i><b>تۆ</b></div></div>
+  <div id="bc-hint"></div><div id="bc-chat"></div><div class="k21-in"><input id="bc-in" class="field" placeholder="✍️ یان لێرە بنووسە..." dir="auto"><button class="rb !px-3" id="bc-send">➤</button></div>`, true) +
+  p11Modal('modal-tk', '🧑‍🏫 فێری نازدار بکە', `<div id="tk-kid">👧</div><div id="tk-ch" class="text-center text-[11.5px] opacity-70"></div><div id="tk-meter" title="چەندی ڕوون کردەوە"><i></i><b>٠٪</b></div>
+  <div id="tk-hint"></div><div id="tk-chat"></div><div class="k21-in"><input id="tk-in" class="field" placeholder="✍️ یان بنووسە..." dir="auto"><button class="rb !px-3" id="tk-send">➤</button></div>
+  <button class="rb primary w-full !py-2" id="tk-end">📝 ئەنجام — چەندم تێگەیشتووە؟</button><div id="tk-res" class="space-y-2"></div>`, true));
+  // 🎭
+  $('trd-body').addEventListener('click', (e) => { const b = e.target.closest('[data-trd-me]'); if (b) { trdStop(); trdStart(b.dataset.trdMe); } });
+  $('trd-next').addEventListener('click', () => { if (trd.next) trd.next(); vx.tok++; try { stopAllSpeech(); } catch {} });
+  $('trd-stop').addEventListener('click', trdStop);
+  MODAL_ON_CLOSE['modal-trd'] = trdStop;
+  // 👥
+  const bcSend = () => { const v = $('bc-in').value.trim(); if (!v || !bc.on) return; $('bc-in').value = ''; bc.busy = false; bcTurn({ text: v }); };
+  $('bc-send').addEventListener('click', bcSend); $('bc-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); bcSend(); } });
+  MODAL_ON_CLOSE['modal-bc'] = bcStop;
+  // 🧑‍🏫
+  const tkSend = () => { const v = $('tk-in').value.trim(); if (!v || !tk.on) return; $('tk-in').value = ''; tkTurn({ text: v }); };
+  $('tk-send').addEventListener('click', tkSend); $('tk-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tkSend(); } });
+  $('tk-end').addEventListener('click', tkFinish);
+  MODAL_ON_CLOSE['modal-tk'] = tkStop;
+  const pClose = onBookClosedFeatures; onBookClosedFeatures = function () { trdStop(); bcStop(); tkStop(); return pClose.apply(this, arguments); };
+}
+
+/* =====================================================================
+   PART 21b — 🕵️ MYSTERY BOARD · 🔦 READING BY CANDLE · 🪶 PROVERB MIRROR ·
+              🎨 ILLUSTRATED CHAPTERS
+   ===================================================================== */
+
+/* =====================================================================
+   🕵️ MYSTERY BOARD — a cork board of suspects, clues and red strings
+   that grows as you read. Seal your guess; it opens when you finish.
+   ===================================================================== */
+const dtv = { data: null, drag: null };
+async function openBoard(refresh) {
+  if (!k19Need()) return;
+  closeAllPanels(); openModal('modal-dtv');
+  const bs = state.bookState, max = k17ShieldMax(), B = $('dtv-board');
+  if (bs.mboard && bs.mboard.upTo >= max - 3 && !refresh) { dtv.data = bs.mboard; dtvRender(); dtvGuess(); return; }
+  if (!k19AiOk()) { B.innerHTML = '<div class="bb-empty">🕵️ کلیلی Gemini پێویستە</div>'; return; }
+  B.innerHTML = '<div class="ai-shimmer text-center py-10">🕵️ بەڵگەکان کۆدەکرێنەوە...</div>';
+  try {
+    const text = await p14Text(1, max, 16000);
+    const r = aiJ(await aiCall({ json: true, kind: 'text', prompt: `Build a detective's MYSTERY BOARD for «${state.activeBook.title}» from ONLY what the reader has read so far (nothing later!):\n"""${text}"""\nIf it is not a crime story, use the book's central open question/mystery instead. People = suspects or key players; clues = facts, objects, events that matter.\nKurdish Sorani JSON: {"question":"the central mystery as a question","people":[{"name":"","ic":"emoji","note":"why they matter / what's suspicious (max 12 words)"}],"clues":[{"text":"max 12 words","p":page,"ic":"emoji"}],"links":[{"a":"person name or clue number like c1","b":"person name or clue number","label":"max 4 words"}]}\n3–6 people, 4–8 clues (number them c1, c2…), 5–10 links.` }));
+    const people = (r.people || []).slice(0, 6).map((x) => ({ k: 'p', name: String(x.name || '').slice(0, 30), ic: String(x.ic || '👤').slice(0, 4), note: String(x.note || '').slice(0, 90) })).filter((x) => x.name);
+    const clues = (r.clues || []).slice(0, 8).map((x, i) => ({ k: 'c', id: 'c' + (i + 1), text: String(x.text || '').slice(0, 90), p: Number(x.p) || 1, ic: String(x.ic || '🔍').slice(0, 4) })).filter((x) => x.text);
+    const old = bs.mboard && bs.mboard.pos || {};
+    const nodes = people.map((x) => ({ ...x, id: 'P:' + x.name })).concat(clues.map((x) => ({ ...x, id: 'C:' + x.id })));
+    const pos = {}; nodes.forEach((n, i) => { pos[n.id] = old[n.id] || dtvSpot(i, nodes.length, n.k); });
+    const find = (v) => { v = String(v || '').trim(); const c = /^c\d+$/i.test(v) ? 'C:' + v.toLowerCase() : null; if (c && pos[c]) return c; const p = nodes.find((n) => n.k === 'p' && (n.name === v || v.includes(n.name) || n.name.includes(v))); return p ? p.id : null; };
+    const links = (r.links || []).map((l) => ({ a: find(l.a), b: find(l.b), label: String(l.label || '').slice(0, 24) })).filter((l) => l.a && l.b && l.a !== l.b).slice(0, 12);
+    bs.mboard = { q: String(r.question || '').slice(0, 140), nodes, links, pos, upTo: max, at: Date.now() };
+    storage.saveBookState(bs); dtv.data = bs.mboard; dtvRender(); dtvGuess();
+  } catch (e) { B.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(aiFriendlyError(e))}</div>`; }
+}
+function dtvSpot(i, n, k) { const a = (i / n) * Math.PI * 2 + (k === 'c' ? 0.4 : 0); const r = k === 'p' ? 33 : 40; return { x: Math.round(50 + Math.cos(a) * r), y: Math.round(52 + Math.sin(a) * (r - 4)) }; }
+function dtvRender() {
+  const d = dtv.data, B = $('dtv-board'); if (!d) return;
+  const mx = Math.min(30, 70 / Math.max(1, B.clientWidth) * 100), my = Math.min(30, 70 / Math.max(1, B.clientHeight) * 100);
+  Object.values(d.pos).forEach((p) => { p.x = clamp(p.x, mx, 100 - mx); p.y = clamp(p.y, my + 4, 100 - my); });
+  B.innerHTML = `<svg class="dtv-strings" viewBox="0 0 100 100" preserveAspectRatio="none"></svg><div class="dtv-q">❓ ${escapeHtml(d.q)}</div>` + d.nodes.map((n) => {
+    const p = d.pos[n.id] || { x: 50, y: 50 }, rot = ((n.id.length * 7) % 9) - 4;
+    return n.k === 'p' ? `<div class="dtv-card dtv-p" data-id="${escapeHtml(n.id)}" style="left:${p.x}%;top:${p.y}%;--r:${rot}deg"><i class="dtv-pin"></i><div class="dtv-ph">${escapeHtml(n.ic)}</div><b>${escapeHtml(n.name)}</b><small>${escapeHtml(n.note)}</small></div>`
+      : `<div class="dtv-card dtv-c" data-id="${escapeHtml(n.id)}" style="left:${p.x}%;top:${p.y}%;--r:${rot}deg"><i class="dtv-pin"></i><span>${escapeHtml(n.ic)}</span> ${escapeHtml(n.text)}<button class="dtv-pg" data-dtv-p="${n.p}">ل ${toKuDigits(n.p)}</button></div>`;
+  }).join('');
+  dtvStrings();
+}
+function dtvStrings() {
+  const d = dtv.data, svg = $('dtv-board').querySelector('.dtv-strings'); if (!d || !svg) return;
+  svg.innerHTML = d.links.map((l) => { const a = d.pos[l.a], b = d.pos[l.b]; if (!a || !b) return ''; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + 4; return `<path d="M${a.x} ${a.y} Q${mx} ${my} ${b.x} ${b.y}"/>`; }).join('');
+  const B = $('dtv-board'); B.querySelectorAll('.dtv-lab').forEach((x) => x.remove());
+  d.links.forEach((l) => { const a = d.pos[l.a], b = d.pos[l.b]; if (!a || !b || !l.label) return; B.insertAdjacentHTML('beforeend', `<span class="dtv-lab" style="left:${(a.x + b.x) / 2}%;top:${(a.y + b.y) / 2 + 2}%">${escapeHtml(l.label)}</span>`); });
+}
+function dtvGuess() {
+  const bs = state.bookState, G = $('dtv-guess'), g = bs.mguess, done = !!bs.finishedAt && g && bs.finishedAt > g.at;
+  if (!g) { G.innerHTML = `<div class="text-[12.5px] opacity-80">🔒 پێشبینییەکەت مۆر بکە — لە کۆتایی کتێبەکەدا دەکرێتەوە:</div><div class="k21-in"><select id="dtv-who" class="field !py-1.5">${(dtv.data ? dtv.data.nodes.filter((n) => n.k === 'p') : []).map((n) => `<option>${escapeHtml(n.name)}</option>`).join('')}<option value="">— شتێکی تر —</option></select></div><div class="k21-in"><input id="dtv-why" class="field" placeholder="بۆچی؟ وەڵامی تۆ چییە؟" dir="auto"><button class="rb !px-3" id="dtv-seal">🔒</button></div>`; return; }
+  if (!done) { G.innerHTML = `<div class="dtv-sealed">🔒 پێشبینییەکەت مۆر کراوە (ل ${toKuDigits(g.p)}) — کاتێک کتێبەکە تەواو دەکەیت دەکرێتەوە</div>`; return; }
+  G.innerHTML = g.verdict ? dtvVerdictHtml(g) : `<button class="rb primary w-full !py-2" id="dtv-open">✨ مۆرەکە بشکێنە — ڕاستم کرد؟</button>`;
+}
+function dtvVerdictHtml(g) { return `<div class="dtv-verdict ${g.verdict.right ? 'ok' : ''}"><div class="text-3xl">${g.verdict.right ? '🎯' : g.verdict.close ? '🤏' : '🙈'}</div><b>تۆ گوتبووت: ${escapeHtml(g.who || '')} — ${escapeHtml(g.why || '')}</b><p>${escapeHtml(g.verdict.answer || '')}</p><p class="opacity-80">${escapeHtml(g.verdict.note || '')}</p></div>`; }
+async function dtvOpenSeal() {
+  const bs = state.bookState, g = bs.mguess; if (!g) return;
+  if (!k19AiOk()) { showToast('کلیلی Gemini پێویستە', 'error'); return; }
+  const G = $('dtv-guess'); G.innerHTML = '<div class="ai-shimmer text-center py-4">✨ ...</div>';
+  try {
+    const N = totalPages(), end = await p14Text(Math.max(1, N - 25), N, 12000);
+    const r = aiJ(await aiCall({ json: true, kind: 'fast', prompt: `The reader finished «${state.activeBook.title}». Before the end (at page ${g.p}) they sealed this guess about «${(dtv.data && dtv.data.q) || 'the mystery'}»: «${g.who} — ${g.why}». The ending:\n"""${end}"""\nKurdish Sorani JSON: {"right":true|false,"close":true|false,"answer":"what the truth was (1–2 sentences)","note":"a warm, fun comment on their guess"}` }));
+    g.verdict = { right: !!r.right, close: !!r.close, answer: String(r.answer || ''), note: String(r.note || '') }; storage.saveBookState(bs);
+    G.innerHTML = dtvVerdictHtml(g); if (g.verdict.right) { try { audioEngine.playChime && audioEngine.playChime(); } catch {} }
+  } catch (e) { G.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(aiFriendlyError(e))}</div>`; }
+}
+
+/* =====================================================================
+   🔦 READING BY CANDLE — the page goes dark; your finger is the light.
+   ===================================================================== */
+const trc = { on: false, x: 0.5, y: 0.4, raf: 0, kind: 'candle', t: 0, iv: 0 };
+function trcSet(on, kind) {
+  trc.on = on; if (kind) trc.kind = kind; settings.trcKind = trc.kind;
+  let o = $('trc-dark'); if (!o) { o = document.createElement('div'); o.id = 'trc-dark'; o.innerHTML = '<span class="trc-flame">🕯️</span>'; $('stage-wrap').appendChild(o); }
+  o.dataset.kind = trc.kind; o.classList.toggle('show', on); document.body.classList.toggle('trc-on', on);
+  cancelAnimationFrame(trc.raf); clearInterval(trc.iv);
+  if (on) {
+    trcTick();
+    trc.iv = setInterval(() => { if (!trc.on || document.hidden || settings.trcSound === false) return; try { stSfx(Math.random() < 0.6 ? 'wind' : 'crackle', Math.random() * 4 - 2, 0, -2); } catch {} }, 5200);
+    showToast(trc.kind === 'candle' ? '🕯️ پەنجەت مۆمەکەیە — دەستی لە لاپەڕە بدە و بیجوڵێنە' : '🔦 پەنجەت چرای دەستییەکەیە', 'success');
+  }
+  const b = $('trc-btns'); if (b) b.querySelectorAll('button').forEach((x) => x.classList.toggle('on', on && x.dataset.trc === trc.kind));
+}
+function trcTick() {
+  if (!trc.on) return;
+  trc.t += 1; const fl = trc.kind === 'candle' ? 1 + Math.sin(trc.t * 0.23) * 0.025 + Math.sin(trc.t * 0.71) * 0.02 + (Math.random() - 0.5) * 0.02 : 1;
+  const o = $('trc-dark'), r = o.getBoundingClientRect(), R = (trc.kind === 'candle' ? 150 : 210) * fl;
+  o.style.setProperty('--tx', (trc.x * r.width) + 'px'); o.style.setProperty('--ty', (trc.y * r.height) + 'px'); o.style.setProperty('--tr', R + 'px');
+  trc.raf = requestAnimationFrame(trcTick);
+}
+function trcMove(e) { if (!trc.on) return; const o = $('trc-dark'); if (!o) return; const r = o.getBoundingClientRect(); const p = e.touches ? e.touches[0] : e; if (!p) return; trc.x = clamp((p.clientX - r.left) / r.width, 0, 1); trc.y = clamp((p.clientY - r.top) / r.height, 0, 1); }
+
+/* =====================================================================
+   🪶 PROVERB MIRROR — Kurdish proverbs that say what this chapter says.
+   ===================================================================== */
+async function openProverbs() {
+  if (!k19Need()) return;
+  closeAllPanels(); openModal('modal-pnd');
+  const B = $('pnd-body');
+  if (!k19AiOk()) { B.innerHTML = '<div class="bb-empty">🪶 کلیلی Gemini پێویستە</div>'; return; }
+  const cur = p14Cur(), rs = chapterRanges().filter((r) => r.from <= cur), ch = rs.length ? rs[rs.length - 1] : { from: Math.max(1, cur - 10), to: cur, title: '' };
+  const to = Math.min(ch.to, k17ShieldMax()), key = `pnd|${state.activeBook.id}|${ch.from}|${to}`;
+  $('pnd-ch').textContent = `${ch.title || ''} · ل ${toKuDigits(ch.from)}–${toKuDigits(to)}`;
+  B.innerHTML = '<div class="ai-shimmer text-center py-8">🪶 لە گەنجینەی پەندەکاندا دەگەڕێم...</div>';
+  try {
+    let v = (await sharedGet(key) || {}).v;
+    if (!v) {
+      const text = await p14Text(ch.from, to, 10000);
+      const r = aiJ(await aiCall({ json: true, kind: 'text', prompt: `Read this part of «${state.activeBook.title}»:\n"""${text}"""\nFind 3–5 REAL, well-known traditional KURDISH proverbs (پەندی پێشینان — Sorani or Badini, written in Kurdish-Arabic script) whose meaning mirrors what happens or what is taught here. ONLY proverbs you are confident actually exist in Kurdish folk tradition — never invent one; if unsure, set "sure": false. Explain each.\nJSON: {"items":[{"proverb":"","meaning":"its general meaning","why":"how it mirrors this chapter (mention the moment)","sure":true}]}` }));
+      v = { items: (r.items || []).filter((x) => x && x.proverb).slice(0, 5).map((x) => ({ proverb: String(x.proverb), meaning: String(x.meaning || ''), why: String(x.why || ''), sure: x.sure !== false })) };
+      sharedPut({ id: key, v, t: Date.now() }).catch(() => {});
+    }
+    B.innerHTML = v.items.length ? v.items.map((x, i) => `<div class="pnd-card ${x.sure ? '' : 'unsure'}" style="--d:${i * 120}ms"><div class="pnd-pv" dir="rtl">«${escapeHtml(x.proverb)}»</div><div class="pnd-m">${escapeHtml(x.meaning)}</div><div class="pnd-w">🪞 ${escapeHtml(x.why)}</div><div class="pnd-act">${x.sure ? '' : '<span class="pnd-q">❔ دڵنیا نییە — پشکنینی پێویستە</span>'}<button data-pnd-say="${i}">🔊</button><button data-pnd-copy="${i}">📋</button><button data-pnd-keep="${i}">⭐</button></div></div>`).join('')
+      : '<div class="bb-empty">پەندێکی دڵنیا نەدۆزرایەوە بۆ ئەم بەشە.</div>';
+    B.dataset.k = key; openProverbs.v = v;
+  } catch (e) { B.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(aiFriendlyError(e))}</div>`; }
+}
+
+/* =====================================================================
+   🎨 ILLUSTRATED CHAPTERS — one picture per chapter in one consistent
+   style, the same faces every time. Engines: free online painter
+   (Pollinations), Gemini image (if your key has it), or Gemini SVG drawing
+   (fully private, everything stays with Gemini).
+   ===================================================================== */
+const ILX_STYLES = { book: 'classic storybook illustration, soft watercolor and ink, warm muted colours, gentle light', miniature: 'Persian-Kurdish miniature painting style, rich jewel colours, gold details, flat perspective', oil: 'atmospheric oil painting, dramatic chiaroscuro light, painterly brush strokes', line: 'elegant black ink line drawing with a single warm colour accent, minimal' };
+const ilx = { busy: false, gemImg: null };
+async function ilxBible() {
+  const bs = state.bookState;
+  if (bs.ilxBible && bs.ilxBible.style === (settings.ilxStyle || 'book')) return bs.ilxBible;
+  const text = await p14Text(1, k17ShieldMax(), 10000);
+  const r = aiJ(await aiCall({ json: true, kind: 'fast', system: AI_NEUTRAL_RULES, prompt: `For consistent illustrations of «${state.activeBook.title}», from this text (what the reader has read):\n"""${text}"""\nDescribe the main characters' fixed LOOKS (age, face, hair, clothes, colours) and the world's setting (place, era, landscape), in ENGLISH, short.\nJSON: {"chars":[{"name":"","look":""}],"world":""}` }));
+  bs.ilxBible = { style: settings.ilxStyle || 'book', chars: (r.chars || []).slice(0, 6), world: String(r.world || ''), seed: Math.abs(p11Hash(state.activeBook.id).split('').reduce((a, c) => a * 31 + c.charCodeAt(0), 7)) % 99999 };
+  storage.saveBookState(bs); return bs.ilxBible;
+}
+function ilxSafeSvg(s) {
+  s = String(s || ''); const m = s.match(/<svg[\s\S]*<\/svg>/i); if (!m) return '';
+  return m[0].replace(/<script[\s\S]*?<\/script>/gi, '').replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '').replace(/\son\w+\s*=\s*("[^"]*"|'[^']*')/gi, '').replace(/(href|xlink:href)\s*=\s*("|')\s*(javascript|data|https?):[^"']*\2/gi, '');
+}
+async function ilxMake(ch, force) {
+  const bs = state.bookState; bs.ilx = bs.ilx || {};
+  const key = String(ch.from); if (bs.ilx[key] && bs.ilx[key].src && !force) return bs.ilx[key];
+  const bible = await ilxBible(), text = await p14Text(ch.from, Math.min(ch.to, k17ShieldMax()), 9000);
+  const sc = aiJ(await aiCall({ json: true, kind: 'fast', system: AI_NEUTRAL_RULES, prompt: `Pick the single most vivid, important SCENE of this chapter of «${state.activeBook.title}» to illustrate:\n"""${text}"""\nCharacters' fixed looks: ${bible.chars.map((c) => `${c.name}: ${c.look}`).join('; ')}. World: ${bible.world}.\nWrite an image prompt in ENGLISH (no text/letters in the image), describing the scene, who is in it (with their fixed looks), place, light, mood, composition. Plus a short Kurdish Sorani caption.\nJSON: {"prompt":"","caption":"","p":page number of the scene}` }));
+  const style = ILX_STYLES[settings.ilxStyle] || ILX_STYLES.book, prompt = `${sc.prompt}. Style: ${style}. Same characters as always. No text, no letters, no watermark.`;
+  const eng = settings.ilxEngine || 'web';
+  let src = '', used = '';
+  if (eng === 'gemini' || eng === 'auto') { try { src = await ilxGemImage(prompt); used = 'gemini'; } catch (e) { if (eng === 'gemini') showToast('🎨 کلیلەکەت دروستکردنی وێنەی Gemini ـی تێدا نییە (بە خۆڕایی نییە) — بە شێوەی تر دەکێشرێت', 'info'); } }
+  if (!src && (eng === 'web' || eng === 'auto')) { try { src = await ilxWeb(prompt, bible.seed); used = 'web'; } catch (e) { console.warn('ilx web', e); } }
+  if (!src) {
+    const r = await aiCall({ kind: 'text', system: AI_NEUTRAL_RULES, maxTokens: 12000, prompt: `Draw this as a beautiful, detailed SVG illustration (viewBox="0 0 800 500"), ${style}. Use gradients, layered shapes, soft shadows, a full background (sky/room/landscape), and simple stylised figures. NO <text> elements, no scripts, no external images.\nScene: ${prompt}\nReturn ONLY the <svg>…</svg> code.` });
+    const svg = ilxSafeSvg(typeof r === 'string' ? r : (r && r.text) || '');
+    if (!svg) throw new Error('svg');
+    src = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg))); used = 'svg';
+  }
+  bs.ilx[key] = { src, cap: String(sc.caption || ''), p: clamp(Number(sc.p) || ch.from, ch.from, ch.to), used, at: Date.now(), title: ch.title };
+  storage.saveBookState(bs); return bs.ilx[key];
+}
+async function ilxGemImage(prompt) {
+  if (ilx.gemImg === false) throw new Error('none');
+  const key = localStorage.getItem('kurdish_ai_gemini_key_v1'); if (!key) throw new Error('nokey');
+  for (const m of ['gemini-2.5-flash-image', 'gemini-3.1-flash-image-preview']) {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseModalities: ['IMAGE'] } }) });
+    if (!res.ok) continue;
+    const j = await res.json(), part = ((j.candidates || [])[0] || {}).content?.parts?.find((p) => p.inlineData || p.inline_data);
+    const d = part && (part.inlineData || part.inline_data); if (d) return `data:${d.mimeType || d.mime_type};base64,${d.data}`;
+  }
+  ilx.gemImg = false; throw new Error('none');
+}
+async function ilxWeb(prompt, seed) {
+  const url = (window.__ILX_WEB__ || 'https://image.pollinations.ai/prompt/') + encodeURIComponent(prompt.slice(0, 900)) + `?width=1024&height=640&seed=${seed}&nologo=true&model=flux`;
+  const res = await fetch(url); if (!res.ok) throw new Error('web ' + res.status);
+  const blob = await res.blob(); if (!/^image\//.test(blob.type) || blob.size < 2000) throw new Error('web img');
+  const small = await new Promise((ok, no) => { const img = new Image(); img.onload = () => { const s = Math.min(1, 1024 / img.width), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', 0.82)); URL.revokeObjectURL(img.src); }; img.onerror = no; img.src = URL.createObjectURL(blob); });
+  return small;
+}
+async function openGallery() {
+  if (!k19Need()) return;
+  closeAllPanels(); openModal('modal-ilx');
+  $('ilx-eng').value = settings.ilxEngine || 'web'; $('ilx-sty').value = settings.ilxStyle || 'book';
+  ilxRender();
+}
+function ilxRooms() { const max = k17ShieldMax(); return chapterRanges().filter((r) => r.from <= max); }
+function ilxRender() {
+  const bs = state.bookState, L = ilxRooms();
+  $('ilx-grid').innerHTML = L.map((ch) => { const it = bs.ilx && bs.ilx[ch.from]; return `<div class="ilx-card" data-ilx="${ch.from}">${it ? `<img src="${it.src}" alt="" loading="lazy"><div class="ilx-cap">${escapeHtml(it.cap)}</div>` : '<div class="ilx-empty">🎨<small>دابگرە بۆ کێشان</small></div>'}<div class="ilx-t">${escapeHtml(ch.title || '')} · ل ${toKuDigits(ch.from)}</div></div>`; }).join('') || '<div class="bb-empty">هێشتا هیچ بەشێکت نەخوێندووەتەوە</div>';
+}
+async function ilxDraw(from, force) {
+  if (ilx.busy) return; if (!k19AiOk()) { showToast('🎨 کلیلی Gemini پێویستە', 'error'); return; }
+  const ch = ilxRooms().find((r) => r.from === from); if (!ch) return;
+  ilx.busy = true; const card = document.querySelector(`.ilx-card[data-ilx="${from}"]`); if (card) card.innerHTML = '<div class="ilx-empty ai-shimmer">🖌️<small>دەکێشرێت...</small></div>';
+  try { await ilxMake(ch, force); } catch (e) { showToast('🎨 ' + aiFriendlyError(e), 'error'); }
+  finally { ilx.busy = false; ilxRender(); ['left', 'right'].forEach((s) => { try { renderStickyNotesOnSlot(s); } catch {} }); }
+}
+function ilxView(from) {
+  const it = state.bookState.ilx && state.bookState.ilx[from]; if (!it) return;
+  openModal('modal-ilxv');
+  $('ilxv-body').innerHTML = `<figure class="ilxv"><img src="${it.src}" alt=""><figcaption>${escapeHtml(it.cap)}</figcaption></figure><div class="flex gap-2 justify-center flex-wrap"><button class="rb !py-1.5" data-ilx-go="${it.p}">📖 ل ${toKuDigits(it.p)}</button><button class="rb !py-1.5" data-ilx-redo="${from}">🔄 دووبارە بیکێشە</button><button class="rb !py-1.5" data-ilx-save="${from}">⬇️ پاشەکەوت</button></div><p class="text-[10.5px] opacity-50 text-center">${it.used === 'web' ? 'کێشراوە بە Pollinations (خۆڕایی، لەسەر ئینتەرنێت)' : it.used === 'gemini' ? 'کێشراوە بە Gemini' : 'کێشراوە بە Gemini (SVG)'}</p>`;
+}
+function ilxPaint(side) {
+  const bs = state.bookState, page = slotPage(side); if (!bs || !bs.ilx || settings.ilxInBook === false) return;
+  const it = bs.ilx[page]; if (!it) return;
+  const b = document.createElement('button'); b.className = 'ilx-plate'; b.dataset.ilxOpen = page; b.innerHTML = `<img src="${it.src}" alt="">`; slotEls(side).sticky.appendChild(b);
+}
+
+function initPart21b() {
+  p11Add(`
+#modal-dtv .modal-box{max-width:860px}
+#dtv-board{position:relative;height:min(62vh,560px);border-radius:14px;overflow:hidden;background:radial-gradient(circle at 30% 20%,rgba(255,255,255,.08),transparent 40%),repeating-linear-gradient(45deg,rgba(0,0,0,.05) 0 2px,transparent 2px 6px),#b48a5a;box-shadow:inset 0 0 0 10px #6b4423,inset 0 0 40px rgba(0,0,0,.45);touch-action:none}
+.dtv-strings{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.dtv-strings path{fill:none;stroke:#c0262d;stroke-width:.45;vector-effect:non-scaling-stroke;stroke-width:2;filter:drop-shadow(0 1px 1px rgba(0,0,0,.4))}
+.dtv-q{position:absolute;top:14px;left:50%;transform:translateX(-50%) rotate(-1deg);z-index:3;max-width:70%;padding:6px 14px;background:#fffbe6;color:#3b2a12;font-weight:700;font-size:13px;box-shadow:0 4px 10px rgba(0,0,0,.35);text-align:center}
+.dtv-card{position:absolute;z-index:2;transform:translate(-50%,-50%) rotate(var(--r));cursor:grab;user-select:none;box-shadow:0 6px 14px rgba(0,0,0,.4);color:#2a1d0e;transition:box-shadow .2s}.dtv-card.drag{z-index:5;cursor:grabbing;box-shadow:0 14px 30px rgba(0,0,0,.5);transition:none}
+.dtv-p{width:112px;padding:7px 7px 9px;background:#fff;text-align:center}.dtv-ph{height:62px;display:grid;place-items:center;font-size:40px;background:linear-gradient(#e8e2d4,#cfc6b0)}.dtv-p b{display:block;font-size:12.5px;margin-top:4px}.dtv-p small{display:block;font-size:10px;line-height:1.4;opacity:.75}
+.dtv-c{width:128px;padding:8px 9px;background:#fff59d;font-size:11.5px;line-height:1.5}.dtv-c span{font-size:15px}
+.dtv-pin{position:absolute;top:-6px;left:50%;width:13px;height:13px;margin-left:-6px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ff6b6b,#a11);box-shadow:0 2px 3px rgba(0,0,0,.5)}
+.dtv-pg{display:block;margin-top:3px;font-size:10px;color:#7c2d12;text-decoration:underline}
+.dtv-lab{position:absolute;z-index:1;transform:translate(-50%,-50%);font-size:9.5px;padding:0 5px;background:rgba(255,255,255,.85);color:#7f1d1d;border-radius:3px;white-space:nowrap;pointer-events:none}
+.dtv-sealed{text-align:center;padding:10px;border-radius:12px;background:rgba(127,29,29,.25);border:1px dashed rgba(248,113,113,.5);font-size:13px}
+.dtv-verdict{text-align:center;padding:12px;border-radius:14px;background:rgba(255,255,255,.05);border:1px solid rgba(212,175,55,.3);font-size:13px;line-height:1.8}.dtv-verdict.ok{background:rgba(34,197,94,.14);border-color:#22c55e}
+#trc-dark{position:absolute;inset:0;z-index:40;pointer-events:none;display:none;background:radial-gradient(circle var(--tr,150px) at var(--tx,50%) var(--ty,40%),rgba(255,190,90,.06) 0,rgba(10,5,2,.55) 55%,rgba(4,2,1,.97) 100%)}
+#trc-dark[data-kind=torch]{background:radial-gradient(circle var(--tr,200px) at var(--tx,50%) var(--ty,40%),rgba(255,255,240,.02) 0,rgba(0,0,0,.5) 62%,rgba(0,0,0,.98) 100%)}
+#trc-dark.show{display:block}.trc-flame{position:absolute;left:var(--tx);top:calc(var(--ty) + var(--tr) * .55);transform:translate(-50%,0);font-size:26px;opacity:.85;filter:drop-shadow(0 0 12px rgba(255,170,60,.9))}#trc-dark[data-kind=torch] .trc-flame{display:none}
+#trc-btns{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}#trc-btns button{padding:12px 6px;border-radius:14px;border:1px solid rgba(212,175,55,.3);font-size:13px}#trc-btns button span{display:block;font-size:26px}#trc-btns button.on{background:rgba(212,175,55,.3);border-color:#d4af37}
+.pnd-card{padding:14px 14px 10px;border-radius:16px;background:linear-gradient(160deg,rgba(212,175,55,.14),rgba(20,12,6,.4));border:1px solid rgba(212,175,55,.35);animation:mpPop .6s cubic-bezier(.2,1.3,.4,1) both;animation-delay:var(--d);margin-bottom:8px}
+.pnd-pv{font-family:Amiri,serif;font-size:21px;color:#fde68a;text-align:center;line-height:1.7}.pnd-m{font-size:12.5px;opacity:.8;text-align:center;margin:2px 0 6px}.pnd-w{font-size:13px;line-height:1.8}
+.pnd-act{display:flex;gap:6px;justify-content:flex-end;align-items:center;margin-top:6px}.pnd-act button{width:32px;height:32px;border-radius:10px;background:rgba(255,255,255,.06)}.pnd-q{margin-inline-end:auto;font-size:11px;color:#fca5a5}.pnd-card.unsure{border-style:dashed;opacity:.9}
+#ilx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;max-height:58vh;overflow-y:auto}
+.ilx-card{position:relative;border-radius:12px;overflow:hidden;background:rgba(255,255,255,.04);border:1px solid rgba(212,175,55,.25);aspect-ratio:16/11;cursor:pointer}.ilx-card img{width:100%;height:100%;object-fit:cover;display:block}
+.ilx-empty{height:100%;display:grid;place-items:center;align-content:center;font-size:30px}.ilx-empty small{font-size:11px;opacity:.7}
+.ilx-cap{position:absolute;left:0;right:0;bottom:16px;padding:3px 6px;font-size:10.5px;background:linear-gradient(transparent,rgba(0,0,0,.75));color:#fef3c7}.ilx-t{position:absolute;left:0;right:0;bottom:0;padding:1px 6px;font-size:10px;background:rgba(0,0,0,.6);color:#fde68a}
+.ilxv img{width:100%;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.5);border:6px solid #f5ead0}.ilxv figcaption{text-align:center;font-family:Amiri,serif;font-size:16px;margin-top:6px;color:#fde68a}
+.ilx-plate{position:absolute;z-index:5;top:1.2%;width:46px;height:46px;padding:2px;border-radius:50%;background:#d4af37;box-shadow:0 3px 10px rgba(0,0,0,.4);animation:ltBob 3s ease-in-out infinite}.ilx-plate.r{right:1.2%}.ilx-plate.l{left:1.2%}.ilx-plate img{width:100%;height:100%;object-fit:cover;border-radius:50%}
+`, p11Modal('modal-dtv', '🕵️ تەختەی نهێنی', `<div id="dtv-board"></div><div class="flex gap-2 justify-center"><button class="rb !py-1" id="dtv-ref">🔄 نوێکردنەوە بە پێی ئەوەی خوێندووتە</button></div><div id="dtv-guess" class="space-y-2"></div>`, true) +
+  p11Modal('modal-trc', '🔦 خوێندنەوە بە مۆم', `<div id="trc-btns"><button data-trc="candle"><span>🕯️</span>مۆم</button><button data-trc="torch"><span>🔦</span>چرای دەستی</button><button data-trc="off"><span>💡</span>ڕووناکی ئاسایی</button></div><label class="flex items-center gap-2 text-[13px]"><input type="checkbox" id="trc-snd" checked> 🌬️ دەنگی با و ئاگر</label><p class="text-[11.5px] opacity-70 text-center">بۆ کتێبی ترسناک و شەوانە. پەنجەت لەسەر لاپەڕە ڕاکێشە تا ڕووناکییەکە لەگەڵی بڕوات.</p>`) +
+  p11Modal('modal-pnd', '🪶 ئاوێنەی پەند <span id="pnd-ch" class="text-[11px] opacity-60 font-normal"></span>', `<div id="pnd-body"></div><p class="text-[10.5px] opacity-55 text-center">پەندەکان Gemini پێشنیاریان دەکات؛ ئەوانەی دڵنیا نین بە ❔ نیشان کراون.</p>`) +
+  p11Modal('modal-ilx', '🎨 وێنەکانی کتێبەکە', `<div class="grid grid-cols-2 gap-2"><label class="text-[12px]">شێواز<select id="ilx-sty" class="field !py-1 !text-[12.5px]">${Object.entries({ book: '📖 کتێبی چیرۆک', miniature: '🕌 مینیاتۆر', oil: '🖼️ ڕەنگی ڕۆن', line: '✒️ هێڵ و مەرەکەب' }).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label><label class="text-[12px]">کێشەر<select id="ilx-eng" class="field !py-1 !text-[12.5px]"><option value="web">🌐 Pollinations (خۆڕایی، جوانترین)</option><option value="auto">✨ Gemini ئەگەر هەبوو، ئەگینا Pollinations</option><option value="svg">🔒 تەنها Gemini (SVG — تایبەت)</option></select></label></div>
+  <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ilx-inbook" checked> 🖼️ وێنەکە لە لاپەڕەی دیمەنەکەدا پیشان بدە</label><div id="ilx-grid"></div>
+  <p class="text-[10.5px] opacity-55 text-center">بە Pollinations، کورتەیەکی ئینگلیزی دیمەنەکە (نەک دەقی کتێبەکە) بۆ ئەو خزمەتگوزارییە خۆڕاییە دەنێردرێت. Gemini بۆ دروستکردنی وێنە لە کلیلی خۆڕاییدا کوتای نییە.</p>`, true) +
+  p11Modal('modal-ilxv', '🎨', '<div id="ilxv-body" class="space-y-2"></div>', true));
+
+  // 🕵️
+  $('dtv-ref').addEventListener('click', () => openBoard(true));
+  $('modal-dtv').addEventListener('click', (e) => {
+    const pg = e.target.closest('[data-dtv-p]'); if (pg) { closeModal('modal-dtv'); jumpToPage(Number(pg.dataset.dtvP)); return; }
+    if (e.target.closest('#dtv-seal')) { const who = $('dtv-who').value, why = $('dtv-why').value.trim(); if (!who && !why) { showToast('بنووسە پێشبینییەکەت چییە', 'info'); return; } state.bookState.mguess = { who, why, p: p14Cur(), at: Date.now() }; storage.saveBookState(state.bookState); dtvGuess(); showToast('🔒 مۆر کرا — لە کۆتایی کتێبەکەدا دەکرێتەوە', 'success'); return; }
+    if (e.target.closest('#dtv-open')) dtvOpenSeal();
+  });
+  const B = $('dtv-board');
+  B.addEventListener('pointerdown', (e) => { const c = e.target.closest('.dtv-card'); if (!c || e.target.closest('button')) return; dtv.drag = c; c.classList.add('drag'); c.setPointerCapture(e.pointerId); });
+  B.addEventListener('pointermove', (e) => { if (!dtv.drag || !dtv.data) return; const r = B.getBoundingClientRect(), id = dtv.drag.dataset.id, mx = Math.min(30, 70 / r.width * 100), my = Math.min(30, 70 / r.height * 100), p = { x: clamp(Math.round((e.clientX - r.left) / r.width * 100), mx, 100 - mx), y: clamp(Math.round((e.clientY - r.top) / r.height * 100), my + 4, 100 - my) }; dtv.data.pos[id] = p; dtv.drag.style.left = p.x + '%'; dtv.drag.style.top = p.y + '%'; dtvStrings(); });
+  const up = () => { if (dtv.drag) { dtv.drag.classList.remove('drag'); dtv.drag = null; storage.saveBookState(state.bookState); } };
+  B.addEventListener('pointerup', up); B.addEventListener('pointercancel', up);
+  // 🔦
+  trc.kind = settings.trcKind || 'candle';
+  $('trc-btns').addEventListener('click', (e) => { const b = e.target.closest('[data-trc]'); if (!b) return; if (b.dataset.trc === 'off') trcSet(false); else trcSet(true, b.dataset.trc); if (b.dataset.trc !== 'off') closeModal('modal-trc'); });
+  $('trc-snd').addEventListener('change', (e) => { settings.trcSound = e.target.checked; saveSettings(); });
+  window.addEventListener('pointermove', trcMove, { passive: true }); window.addEventListener('pointerdown', trcMove, { passive: true }); window.addEventListener('touchmove', trcMove, { passive: true });
+  // 🪶
+  $('pnd-body').addEventListener('click', (e) => {
+    const v = openProverbs.v; if (!v) return;
+    const s = e.target.closest('[data-pnd-say]'), c = e.target.closest('[data-pnd-copy]'), k = e.target.closest('[data-pnd-keep]'), b = s || c || k; if (!b) return;
+    const it = v.items[Number(b.dataset.pndSay || b.dataset.pndCopy || b.dataset.pndKeep)]; if (!it) return;
+    if (s) { stopAllSpeech(); speakText(it.proverb + '. ' + it.why); }
+    if (c) navigator.clipboard && navigator.clipboard.writeText(`«${it.proverb}»\n${it.meaning}`).then(() => showToast('📋 کۆپی کرا', 'success')).catch(() => {});
+    if (k) { const bs = state.bookState; bs.proverbs = bs.proverbs || []; if (!bs.proverbs.some((x) => x.proverb === it.proverb)) bs.proverbs.push({ ...it, p: p14Cur(), at: Date.now() }); storage.saveBookState(bs); k.textContent = '🌟'; showToast('⭐ پاشەکەوت کرا', 'success'); }
+  });
+  // 🎨
+  $('ilx-eng').addEventListener('change', (e) => { settings.ilxEngine = e.target.value; saveSettings(); });
+  $('ilx-sty').addEventListener('change', (e) => { settings.ilxStyle = e.target.value; saveSettings(); });
+  $('ilx-inbook').checked = settings.ilxInBook !== false; $('ilx-inbook').addEventListener('change', (e) => { settings.ilxInBook = e.target.checked; saveSettings(); ['left', 'right'].forEach((s) => { try { renderStickyNotesOnSlot(s); } catch {} }); });
+  $('ilx-grid').addEventListener('click', (e) => { const c = e.target.closest('[data-ilx]'); if (!c) return; const f = Number(c.dataset.ilx); if (state.bookState.ilx && state.bookState.ilx[f]) ilxView(f); else ilxDraw(f); });
+  $('ilxv-body').addEventListener('click', (e) => {
+    const g = e.target.closest('[data-ilx-go]'); if (g) { closeModal('modal-ilxv'); closeModal('modal-ilx'); jumpToPage(Number(g.dataset.ilxGo)); return; }
+    const r = e.target.closest('[data-ilx-redo]'); if (r) { closeModal('modal-ilxv'); ilxDraw(Number(r.dataset.ilxRedo), true); return; }
+    const s = e.target.closest('[data-ilx-save]'); if (s) { const it = state.bookState.ilx[s.dataset.ilxSave]; const a = document.createElement('a'); a.href = it.src; a.download = `${state.activeBook.title} - ${it.p}.${it.src.startsWith('data:image/svg') ? 'svg' : 'jpg'}`; a.click(); }
+  });
+  window.addEventListener('click', (e) => { const p = e.target.closest && e.target.closest('.ilx-plate'); if (p) { e.stopImmediatePropagation(); e.preventDefault(); const it = state.bookState.ilx; const from = Object.keys(it).find((k) => String(it[k].p) === p.dataset.ilxOpen); if (from) ilxView(Number(from)); } }, true);
+  const pSN = renderStickyNotesOnSlot; renderStickyNotesOnSlot = function (side) { const r = pSN.apply(this, arguments); try { const bs = state.bookState, page = slotPage(side); if (bs && bs.ilx && settings.ilxInBook !== false) { const hit = Object.values(bs.ilx).find((x) => x.p === page); if (hit) { const b = document.createElement('button'); b.className = 'ilx-plate ' + (side === 'left' ? 'l' : 'r'); b.title = hit.cap; b.dataset.ilxOpen = page; b.innerHTML = `<img src="${hit.src}" alt="">`; slotEls(side).sticky.appendChild(b); } } } catch {} return r; };
+  const pClose = onBookClosedFeatures; onBookClosedFeatures = function () { if (trc.on) trcSet(false); return pClose.apply(this, arguments); };
+}
+
+/* =====================================================================
+   PART 21c — 💾 DOWNLOAD AN AUDIOBOOK (MP3) · 🌐 YOUR LIBRARY AS A WEBSITE ·
+              🎬 THE FILM OF YOUR READING (surprise) · wiring
+   ===================================================================== */
+
+/* =====================================================================
+   💾 AUDIOBOOK — a chapter (or pages) becomes an MP3 in your voices:
+   one narrator, or a full cast. Listen anywhere, offline.
+   ===================================================================== */
+const LAME_URL = 'https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js';
+const axp = { busy: false, stop: false };
+function axLame() {
+  if (window.lamejs) return Promise.resolve(window.lamejs);
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = window.__LAME_URL__ || LAME_URL; s.onload = () => window.lamejs ? ok(window.lamejs) : no(new Error('lame')); s.onerror = () => no(new Error('lame')); document.head.appendChild(s); });
+}
+async function openAudioExport() {
+  if (!k19Need()) return;
+  closeAllPanels(); openModal('modal-axp');
+  const cur = p14Cur(), rs = chapterRanges(), ch = rs.filter((r) => r.from <= cur).pop() || { from: cur, to: Math.min(totalPages(), cur + 9) };
+  $('axp-from').value = ch.from; $('axp-to').value = Math.min(ch.to, totalPages()); $('axp-from').max = $('axp-to').max = totalPages();
+  $('axp-chs').innerHTML = rs.slice(0, 40).map((r) => `<button class="chip !py-0.5 !text-[11px]" data-axp-ch="${r.from}-${r.to}">${escapeHtml(r.title || 'ل ' + r.from)}</button>`).join('');
+  $('axp-prog').innerHTML = ''; axEst();
+}
+async function axEst() {
+  const a = Number($('axp-from').value) || 1, b = Number($('axp-to').value) || a; let n = 0;
+  for (let p = a; p <= Math.min(b, a + 80); p++) n += (await p14Page(p)).length;
+  $('axp-est').textContent = `≈ ${toKuDigits(Math.round(n / 1000))} هەزار پیت · ≈ ${toKuDigits(Math.max(1, Math.round(n / 900)))} خولەک دەنگ`;
+}
+async function axSynth(text, type) {
+  const cast = castResolve(type) || '';
+  if (cast.startsWith('eleven:') && typeof elSynth === 'function') {
+    const r = await elSynth(text, cast.slice(7)), c = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 2, 24000);
+    const ab = await c.decodeAudioData(r.mp3.slice(0)); const d = ab.getChannelData(0), out = new Int16Array(Math.round(d.length * 24000 / ab.sampleRate)), k = ab.sampleRate / 24000;
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(-32768, Math.min(32767, d[Math.floor(i * k)] * 32767)); return out;
+  }
+  const voice = cast.startsWith('gemini:') ? cast.slice(7) : GT_VOICES[type] || GT_VOICES.n, outs = [];
+  for (const pc0 of gtPieces(text)) { const r = await gtSynth(pc0, voice); outs.push(r.rate === 24000 ? r.pcm : axResample(r.pcm, r.rate)); }
+  const len = outs.reduce((a, o) => a + o.length, 0), all = new Int16Array(len); let o = 0; outs.forEach((x) => { all.set(x, o); o += x.length; }); return all;
+}
+function axResample(pcm, rate) { const k = rate / 24000, out = new Int16Array(Math.round(pcm.length / k)); for (let i = 0; i < out.length; i++) out[i] = pcm[Math.floor(i * k)]; return out; }
+async function axRun() {
+  if (axp.busy) return;
+  if (!k19AiOk('tts') && !(typeof elActive === 'function' && elActive())) { showToast('💾 بۆ دروستکردنی دەنگ کلیلی Gemini (یان ElevenLabs) پێویستە', 'error'); return; }
+  const a = clamp(Number($('axp-from').value) || 1, 1, totalPages()), b = clamp(Number($('axp-to').value) || a, a, Math.min(totalPages(), a + 60));
+  const cast = $('axp-cast').checked, P = $('axp-prog');
+  axp.busy = true; axp.stop = false; $('axp-go').disabled = true; $('axp-cancel').classList.remove('hidden');
+  const t0 = Date.now(), segs = [], gap = new Int16Array(24000 * 0.45);
+  P.innerHTML = '<div class="ai-shimmer text-center py-3">📋 ئامادەکردن...</div>';
+  const bar = (f, t) => { P.innerHTML = `<div class="axp-bar"><i style="width:${Math.round(f * 100)}%"></i></div><div class="text-[12px] text-center opacity-80">${t}</div>`; };
+  try {
+    let lame; try { lame = await axLame(); } catch { throw Object.assign(new Error('بۆ MP3 یەکەم جار ئینتەرنێت پێویستە'), { kuMsg: true }); }
+    const plan = [];
+    for (let p = a; p <= b; p++) {
+      const text = (await p14Page(p)).trim(); if (!text) continue;
+      if (cast && k19AiOk()) {
+        try {
+          const key = 'st|' + aiHash(text.slice(0, 3800)), hit = await sharedGet(key);
+          const r = hit && hit.v ? hit.v : aiJ(await aiCall({ json: true, kind: 'fast', prompt: `Split this book page into beats IN ORDER, keeping the ORIGINAL WORDS (do not summarise): narration → "narrator", spoken lines → the speaking character.\n"""${text.slice(0, 3800)}"""\nJSON: {"cast":[{"name":"","g":"m|f"}],"beats":[{"who":"narrator|name","text":""}]}` }));
+          if (!hit) sharedPut({ id: key, v: r, t: Date.now() }).catch(() => {});
+          const cs = (r.cast || []).filter((c) => c && c.name);
+          (r.beats || []).filter((x) => x && x.text).forEach((x) => { const c = cs.find((y) => y.name === x.who); const same = c ? cs.filter((y) => y.g === c.g) : []; plan.push({ p, text: String(x.text), type: !c ? 'n' : c.g === 'f' ? (same.indexOf(c) % 2 ? 'f2' : 'f') : (same.indexOf(c) % 2 ? 'm2' : 'm') }); });
+          continue;
+        } catch (e) { console.warn('axp cast', e); }
+      }
+      p11Sentences(text).reduce((acc, s) => { const last = acc[acc.length - 1]; if (last && last.length + s.length < 600) acc[acc.length - 1] = last + ' ' + s; else acc.push(s); return acc; }, []).forEach((t) => plan.push({ p, text: t, type: 'n' }));
+    }
+    if (!plan.length) throw Object.assign(new Error('ئەم لاپەڕانە دەقیان تێدا نییە'), { kuMsg: true });
+    for (let i = 0; i < plan.length; i++) {
+      if (axp.stop) throw Object.assign(new Error('وەستێنرا'), { kuMsg: true });
+      const el = (Date.now() - t0) / 1000, eta = i ? Math.round(el / i * (plan.length - i)) : 0;
+      bar(i / plan.length, `🎙️ ل ${toKuDigits(plan[i].p)} · ${toKuDigits(i + 1)}/${toKuDigits(plan.length)}${eta ? ` · ≈ ${toKuDigits(Math.ceil(eta / 60))} خولەکی ماوە` : ''}`);
+      segs.push(await axSynth(plan[i].text, plan[i].type), gap);
+    }
+    bar(1, '💿 MP3 دروست دەکرێت...'); await sleep(30);
+    const enc = new lame.Mp3Encoder(1, 24000, 48), out = [];
+    for (const s of segs) for (let i = 0; i < s.length; i += 1152) { const b2 = enc.encodeBuffer(s.subarray(i, i + 1152)); if (b2.length) out.push(new Uint8Array(b2)); }
+    const fin = enc.flush(); if (fin.length) out.push(new Uint8Array(fin));
+    const blob = new Blob(out, { type: 'audio/mpeg' }), name = `🎧 ${state.activeBook.title.replace(/[\\/:*?"<>|]/g, ' ')} — ل ${a}-${b}.mp3`;
+    const url = URL.createObjectURL(blob), mins = Math.round(segs.reduce((x, s) => x + s.length, 0) / 24000 / 60 * 10) / 10;
+    P.innerHTML = `<div class="axp-done"><b>✅ ئامادەیە — ${toKuDigits(mins)} خولەک · ${blob.size < 1e6 ? toKuDigits(Math.max(1, Math.round(blob.size / 1e3))) + ' KB' : toKuDigits((blob.size / 1e6).toFixed(1)) + ' MB'}</b><audio controls src="${url}"></audio><div class="flex gap-2 justify-center"><button class="rb primary !py-1.5" id="axp-save">⬇️ پاشەکەوت / ناردن</button></div></div>`;
+    $('axp-save').onclick = async () => { try { const f = new File([blob], name, { type: 'audio/mpeg' }); if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; } downloadBlob(blob, name); };
+    axp.last = { blob, name };
+  } catch (e) { P.innerHTML = `<div class="bb-empty">⚠️ ${escapeHtml(e.kuMsg ? e.message : aiFriendlyError(e))}</div>`; }
+  finally { axp.busy = false; $('axp-go').disabled = false; $('axp-cancel').classList.add('hidden'); }
+}
+
+/* =====================================================================
+   🌐 YOUR LIBRARY AS A WEBSITE — one beautiful page of your shelf,
+   your favourite lines and your numbers, ready to share.
+   ===================================================================== */
+async function lwsShrink(src) {
+  if (!src) return '';
+  return new Promise((ok) => { const img = new Image(); img.onload = () => { const s = Math.min(1, 220 / img.width), c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); try { ok(c.toDataURL('image/jpeg', 0.75)); } catch { ok(''); } }; img.onerror = () => ok(''); img.src = src; });
+}
+async function lwsBuild(opt) {
+  const all = (await storage.getAllBooksWithStates()).filter((e) => !/\(نموونە\)/.test(e.book.title) || opt.demo);
+  const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const books = [];
+  for (const e of all) {
+    const N = e.book.totalPages || 1, pg = Math.max(e.state.progressPage || 0, e.state.currentPage || 0), pct = Math.min(100, Math.round(pg / N * 100));
+    const quotes = opt.quotes ? Object.values(e.state.drawings || {}).flat().filter((d) => d && d.text && d.text.length > 20).map((d) => d.text).slice(-3) : [];
+    books.push({ t: e.book.title, pct, done: pct >= 97 || !!(stats.finished && stats.finished[e.book.id]), cover: opt.covers ? await lwsShrink(e.book.coverDataUrl) : '', quotes, rating: e.state.rating || 0, last: e.state.lastOpened || 0 });
+  }
+  books.sort((a, b) => b.last - a.last);
+  const name = esc(settings.readerName || 'کتێبخانەکەم'), fin = books.filter((b) => b.done).length, pages = Object.values(stats.pages || {}).reduce((a, n) => a + (Number(n) || 0), 0), hrs = Math.round((stats.total || 0) / 3600), streak = (() => { try { return computeStreak(); } catch { return 0; } })();
+  const kd = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+  const cur = books.filter((b) => !b.done && b.pct > 0).slice(0, 3), q = books.flatMap((b) => b.quotes.map((x) => ({ x, t: b.t }))).slice(0, 9);
+  const card = (b) => `<div class="b${b.done ? ' d' : ''}"><div class="cv">${b.cover ? `<img src="${b.cover}" alt="">` : `<span>${esc(b.t)}</span>`}${b.done ? '<i>✓</i>' : ''}</div><b>${esc(b.t)}</b><div class="pr"><s style="width:${b.pct}%"></s></div><small>${kd(b.pct)}٪${b.rating ? ' · ' + '★'.repeat(b.rating) : ''}</small></div>`;
+  return `<!DOCTYPE html><html lang="ckb" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>📚 ${name} — کتێبخانە</title>
+<style>*{box-sizing:border-box}body{margin:0;font-family:Vazirmatn,Tahoma,sans-serif;color:#f5ead7;background:#140d07 radial-gradient(120% 60% at 50% 0%,#3a2614,#140d07 70%);min-height:100vh}
+header{text-align:center;padding:48px 16px 24px}h1{font-size:clamp(28px,6vw,46px);margin:0;color:#f5d27a;text-shadow:0 4px 20px rgba(212,175,55,.35)}header p{opacity:.7;margin:6px 0 0}
+.st{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding:0 16px 20px}.st div{min-width:110px;padding:12px 16px;border-radius:18px;background:rgba(255,255,255,.05);border:1px solid rgba(212,175,55,.25);text-align:center}.st b{display:block;font-size:26px;color:#f5d27a}.st small{opacity:.7}
+h2{max-width:1100px;margin:26px auto 10px;padding:0 18px;color:#f5d27a;font-size:20px}
+.shelf{max-width:1100px;margin:0 auto;padding:16px 18px 26px;display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:18px;background:linear-gradient(transparent 96%,#5a3a1e 96%) 0 0/100% 250px}
+.b{text-align:center}.cv{position:relative;aspect-ratio:2/3;border-radius:4px 10px 10px 4px;overflow:hidden;background:linear-gradient(135deg,#7a4f2c,#3b2414);box-shadow:-4px 6px 14px rgba(0,0,0,.5),inset 6px 0 8px rgba(0,0,0,.25);display:grid;place-items:center;transition:transform .25s}.b:hover .cv{transform:translateY(-6px) rotate(-1deg)}
+.cv img{width:100%;height:100%;object-fit:cover}.cv span{padding:10px;font-weight:700;color:#f5d27a;font-size:13px}.cv i{position:absolute;top:6px;left:6px;width:24px;height:24px;border-radius:50%;background:#16a34a;font-style:normal;font-size:13px;display:grid;place-items:center}
+.b b{display:block;font-size:13px;margin-top:8px;line-height:1.5}.pr{height:4px;border-radius:4px;background:rgba(255,255,255,.12);margin:5px 10px 2px;overflow:hidden}.pr s{display:block;height:100%;background:#d4af37}.b small{font-size:11px;opacity:.7}
+.qs{max-width:1100px;margin:0 auto;padding:0 18px 30px;columns:3 260px;gap:14px}.qt{break-inside:avoid;margin:0 0 14px;padding:16px 18px;border-radius:16px;background:#f7ecd3;color:#3b2a12;font-family:Amiri,Georgia,serif;font-size:17px;line-height:1.9;box-shadow:0 8px 20px rgba(0,0,0,.35)}.qt small{display:block;font-family:Vazirmatn,sans-serif;font-size:11px;opacity:.6;margin-top:6px}
+footer{text-align:center;padding:26px;opacity:.5;font-size:12px}</style></head><body>
+<header><h1>📚 ${name}</h1><p>کتێبخانەکەم · ${kd(new Date().getFullYear())}</p></header>
+<section class="st"><div><b>${kd(books.length)}</b><small>کتێب</small></div><div><b>${kd(fin)}</b><small>تەواوکراو</small></div>${opt.stats ? `<div><b>${kd(pages)}</b><small>لاپەڕە خوێندراوە</small></div><div><b>${kd(hrs)}</b><small>کاتژمێر</small></div><div><b>${kd(streak)}</b><small>ڕۆژی بەردەوام 🔥</small></div>` : ''}</section>
+${cur.length ? `<h2>📖 ئێستا دەیخوێنمەوە</h2><div class="shelf">${cur.map(card).join('')}</div>` : ''}
+<h2>🗂️ هەموو کتێبەکانم</h2><div class="shelf">${books.map(card).join('')}</div>
+${q.length ? `<h2>✨ ئەو دێڕانەی خۆشم ویستن</h2><div class="qs">${q.map((x) => `<div class="qt">«${esc(x.x)}»<small>— ${esc(x.t)}</small></div>`).join('')}</div>` : ''}
+<footer>دروستکراوە بە کتێبخوێنی کوردی 📖</footer></body></html>`;
+}
+async function openWebsite() { closeAllPanels(); openModal('modal-lws'); $('lws-out').innerHTML = ''; }
+async function lwsMake() {
+  const html = await lwsBuild({ quotes: $('lws-q').checked, covers: $('lws-c').checked, stats: $('lws-s').checked });
+  const blob = new Blob([html], { type: 'text/html' }), url = URL.createObjectURL(blob);
+  $('lws-out').innerHTML = `<iframe class="lws-prev" src="${url}" sandbox title="پێشبینین"></iframe><div class="flex gap-2 justify-center flex-wrap"><button class="rb primary !py-1.5" id="lws-dl">⬇️ پاشەکەوت / ناردن (library.html)</button></div>
+  <details class="lws-how"><summary>🌍 چۆن بیکەم بە لینکێک کە هەموو کەس بیبینێت؟</summary><ol><li>لە GitHub بچۆ ناو ڕیپۆی <b>kteb</b>.</li><li><b>Add file ← Upload files</b> و فایلی <b>library.html</b> دابنێ، ئینجا <b>Commit</b>.</li><li>دوای خولەکێک لینکەکەت ئامادەیە: <b dir="ltr">joker123947.github.io/kteb/library.html</b></li></ol></details>`;
+  $('lws-dl').onclick = async () => { try { const f = new File([blob], 'library.html', { type: 'text/html' }); if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: 'library.html' }); return; } } catch (e) { if (e && e.name === 'AbortError') return; } downloadBlob(blob, 'library.html'); };
+  lwsMake.last = html;
+}
+
+/* =====================================================================
+   🎬 THE FILM OF YOUR READING (my surprise) — a 30-second film about you
+   and this book: the cover, the days you read, the lines you loved, the
+   moments you smiled, with music. Saved as a video to share.
+   ===================================================================== */
+const rfm = { rec: null, raf: 0, on: false };
+async function rfmData() {
+  const b = state.activeBook, bs = state.bookState, N = totalPages();
+  const hl = Object.entries(bs.drawings || {}).flatMap(([p, a]) => (a || []).filter((d) => d && d.text && d.text.length > 15).map((d) => ({ p: Number(p), t: d.text.slice(0, 160) }))).sort((x, y) => y.t.length - x.t.length).slice(0, 4).sort((x, y) => x.p - y.p);
+  const fm = bs.faceMap || {}, smile = Object.entries(fm).sort((x, y) => (y[1].s || 0) - (x[1].s || 0))[0], wow = Object.entries(fm).sort((x, y) => (y[1].w || 0) - (x[1].w || 0))[0];
+  const secs = Object.values(bs.dwell || {}).reduce((a, n) => a + n, 0), visited = (bs.visitedPages || []).length, notes = Object.values(bs.stickyNotes || {}).flat().length;
+  let cover = null; if (b.coverDataUrl) cover = await new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(null); i.src = b.coverDataUrl; });
+  return { title: b.title, N, pct: Math.min(100, Math.round(Math.max(bs.progressPage || 0, bs.currentPage || 0) / N * 100)), hl, smile: smile && smile[1].s ? Number(smile[0]) : 0, wow: wow && wow[1].w ? Number(wow[0]) : 0, mins: Math.round(secs / 60), visited, notes, cover, done: !!bs.finishedAt, name: settings.readerName || '' };
+}
+function rfmWrap(g, text, maxW) { const words = String(text).split(/\s+/), lines = []; let cur = ''; words.forEach((w) => { const t = cur ? cur + ' ' + w : w; if (g.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; }); if (cur) lines.push(cur); return lines; }
+function rfmScenes(D) {
+  const kd = toKuDigits, S = [];
+  S.push({ d: 4, k: 'title' });
+  S.push({ d: 4, k: 'num', big: kd(D.visited || 1), sub: 'لاپەڕە گەڕام' + (D.mins ? ` · ${kd(D.mins)} خولەک` : '') });
+  D.hl.forEach((h) => S.push({ d: 5, k: 'quote', t: h.t, sub: 'ل ' + kd(h.p) }));
+  if (D.smile) S.push({ d: 3.2, k: 'emo', ic: '😄', sub: `لە لاپەڕە ${kd(D.smile)} پێکەنیم` });
+  if (D.wow) S.push({ d: 3.2, k: 'emo', ic: '😮', sub: `لە لاپەڕە ${kd(D.wow)} سەرم سوڕما` });
+  if (D.notes) S.push({ d: 3, k: 'num', big: kd(D.notes), sub: 'تێبینیم نووسی' });
+  S.push({ d: 4.5, k: 'end' });
+  if (window.__RFM_FAST__) S.forEach((s) => { s.d *= window.__RFM_FAST__; });
+  let t = 0; S.forEach((s) => { s.t0 = t; t += s.d; }); return { S, total: t };
+}
+function rfmDraw(g, W, H, D, sc, now) {
+  const { S } = sc, s = S.find((x) => now >= x.t0 && now < x.t0 + x.d) || S[S.length - 1], lt = now - s.t0, a = Math.min(1, lt / 0.7, (s.d - lt) / 0.6);
+  const bg = g.createRadialGradient(W / 2, H * 0.3, 10, W / 2, H * 0.5, H * 0.9); bg.addColorStop(0, '#3e2915'); bg.addColorStop(1, '#0c0704'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  for (let i = 0; i < 40; i++) { const x = (Math.sin(i * 91.3) * 0.5 + 0.5) * W, y = ((Math.cos(i * 37.1) * 0.5 + 0.5) * H + now * (10 + i % 7 * 6)) % H; g.fillStyle = `rgba(253,230,138,${0.08 + (i % 5) * 0.03})`; g.beginPath(); g.arc(x, H - y, 1.5 + (i % 3), 0, 7); g.fill(); }
+  g.save(); g.globalAlpha = Math.max(0, a); g.textAlign = 'center'; g.direction = 'rtl'; g.fillStyle = '#f5ead7';
+  const F = (px, w = 700, fam = 'Vazirmatn, sans-serif') => { g.font = `${w} ${px}px ${fam}`; };
+  if (s.k === 'title') {
+    const cw = W * 0.42, ch = cw * 1.45, z = 1 + lt * 0.03; g.save(); g.translate(W / 2, H * 0.4); g.scale(z, z); g.rotate(-0.04 + lt * 0.01);
+    g.shadowColor = 'rgba(0,0,0,.6)'; g.shadowBlur = 40; g.shadowOffsetY = 20;
+    if (D.cover) g.drawImage(D.cover, -cw / 2, -ch / 2, cw, ch); else { const gr = g.createLinearGradient(-cw / 2, 0, cw / 2, 0); gr.addColorStop(0, '#7a4f2c'); gr.addColorStop(1, '#3b2414'); g.fillStyle = gr; g.fillRect(-cw / 2, -ch / 2, cw, ch); g.shadowBlur = 0; g.fillStyle = '#f5d27a'; F(W * 0.045); rfmWrap(g, D.title, cw * 0.8).forEach((l, i) => g.fillText(l, 0, -ch * 0.1 + i * W * 0.06)); }
+    g.restore(); g.fillStyle = '#f5d27a'; F(W * 0.06, 800); rfmWrap(g, D.title, W * 0.86).slice(0, 2).forEach((l, i) => g.fillText(l, W / 2, H * 0.75 + i * W * 0.075));
+    g.fillStyle = 'rgba(245,234,215,.7)'; F(W * 0.035, 400); g.fillText(D.name ? `گەشتی ${D.name} لەگەڵ ئەم کتێبە` : 'گەشتی من لەگەڵ ئەم کتێبە', W / 2, H * 0.86);
+  } else if (s.k === 'num') {
+    const n = s.big; g.fillStyle = '#f5d27a'; F(W * 0.22, 900); g.fillText(n, W / 2, H * 0.5); g.fillStyle = '#f5ead7'; F(W * 0.05, 500); g.fillText(s.sub, W / 2, H * 0.62);
+  } else if (s.k === 'quote') {
+    const pw = W * 0.84, x0 = (W - pw) / 2; g.fillStyle = '#f7ecd3'; g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = 30; const lines = (F(W * 0.05, 400, 'Amiri, serif'), rfmWrap(g, '«' + s.t + '»', pw * 0.86)); const show = Math.ceil(lines.join(' ').length * Math.min(1, lt / (s.d * 0.6))); const ph = lines.length * W * 0.08 + W * 0.18;
+    g.fillRect(x0, H / 2 - ph / 2, pw, ph); g.shadowBlur = 0; g.fillStyle = '#3b2a12'; let used = 0;
+    lines.forEach((l, i) => { const vis = l.slice(0, Math.max(0, show - used)); used += l.length + 1; g.fillText(vis, W / 2, H / 2 - ph / 2 + W * 0.12 + i * W * 0.08); });
+    g.fillStyle = 'rgba(59,42,18,.6)'; F(W * 0.03, 500); g.fillText(s.sub, W / 2, H / 2 + ph / 2 - W * 0.04);
+  } else if (s.k === 'emo') {
+    F(W * 0.3, 400, 'sans-serif'); g.fillText(s.ic, W / 2, H * 0.5 + Math.sin(lt * 4) * 10); F(W * 0.05, 600); g.fillText(s.sub, W / 2, H * 0.66);
+  } else {
+    g.fillStyle = '#f5d27a'; F(W * 0.09, 900); g.fillText(D.done ? 'تەواو بوو 📕' : `${toKuDigits(D.pct)}٪ ...`, W / 2, H * 0.45);
+    g.fillStyle = '#f5ead7'; F(W * 0.045, 500); g.fillText(D.done ? 'ئەم کتێبە ئێستا بەشێکە لە من' : 'گەشتەکە بەردەوامە', W / 2, H * 0.55);
+    g.fillStyle = 'rgba(245,234,215,.5)'; F(W * 0.03, 400); g.fillText('📖 کتێبخوێنی کوردی', W / 2, H * 0.9);
+  }
+  g.restore();
+  g.fillStyle = 'rgba(212,175,55,.8)'; g.fillRect(0, H - 6, W * (now / sc.total), 6);
+}
+async function openFilm() {
+  if (!k19Need()) return;
+  closeAllPanels(); openModal('modal-rfm'); rfmStop();
+  const D = await rfmData(), sc = rfmScenes(D), c = $('rfm-cv'), g = c.getContext('2d');
+  rfm.D = D; rfm.sc = sc; $('rfm-out').innerHTML = '';
+  const t0 = performance.now(); rfm.on = true;
+  const loop = (t) => { if (!rfm.on) return; const now = ((t - t0) / 1000) % sc.total; rfmDraw(g, c.width, c.height, D, sc, now); rfm.raf = requestAnimationFrame(loop); };
+  rfm.raf = requestAnimationFrame(loop);
+}
+async function rfmRecord() {
+  if (rfm.rec) return; const c = $('rfm-cv'), g = c.getContext('2d'), D = rfm.D, sc = rfm.sc;
+  if (!c.captureStream || typeof MediaRecorder === 'undefined') { showToast('🎬 ئەم وێبگەڕە تۆمارکردنی ڤیدیۆ ناکات', 'error'); return; }
+  cancelAnimationFrame(rfm.raf); rfm.on = false;
+  const ac = new (window.AudioContext || window.webkitAudioContext)(), dest = ac.createMediaStreamDestination(), mg = ac.createGain(); mg.gain.value = 0; mg.connect(dest); mg.connect(ac.destination);
+  const notes = [[220, 277.2, 329.6], [196, 246.9, 293.7], [174.6, 220, 261.6], [196, 246.9, 329.6]], oscs = [];
+  [0, 1, 2].forEach((k) => { const o = ac.createOscillator(); o.type = k ? 'sine' : 'triangle'; o.frequency.value = notes[0][k]; const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 1200; o.connect(f); f.connect(mg); o.start(); oscs.push(o); });
+  mg.gain.setTargetAtTime(0.06, ac.currentTime, 0.8);
+  let ci = 0; const iv = setInterval(() => { ci = (ci + 1) % notes.length; notes[ci].forEach((fr, k) => oscs[k].frequency.setTargetAtTime(fr, ac.currentTime, 0.9)); const t = ac.currentTime; [880, 1318.5].forEach((fr, k) => { const o = ac.createOscillator(), gg = ac.createGain(); o.frequency.value = fr * (ci % 2 ? 1 : 0.75); gg.gain.setValueAtTime(0, t + k * 0.2); gg.gain.linearRampToValueAtTime(0.04, t + k * 0.2 + 0.02); gg.gain.exponentialRampToValueAtTime(0.001, t + k * 0.2 + 1.4); o.connect(gg); gg.connect(dest); gg.connect(ac.destination); o.start(t + k * 0.2); o.stop(t + k * 0.2 + 1.5); }); }, 4000);
+  const stream = new MediaStream([...c.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+  const mime = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  const chunks = []; let rec; try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 3e6 } : undefined); } catch (e) { showToast('🎬 تۆمارکردن نەکرا', 'error'); return; }
+  rfm.rec = rec; rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  $('rfm-rec').disabled = true; $('rfm-out').innerHTML = '<div class="text-center text-[13px] text-red-300">⏺ تۆمار دەکرێت...</div>';
+  const t0 = performance.now(); rec.start(500);
+  await new Promise((done) => { const loop = (t) => { const now = (t - t0) / 1000; if (now >= sc.total) { done(); return; } rfmDraw(g, c.width, c.height, D, sc, now); rfm.raf = requestAnimationFrame(loop); }; rfm.raf = requestAnimationFrame(loop); });
+  await new Promise((ok) => { rec.onstop = ok; rec.stop(); });
+  clearInterval(iv); oscs.forEach((o) => { try { o.stop(); } catch {} }); try { ac.close(); } catch {}
+  rfm.rec = null; $('rfm-rec').disabled = false;
+  const type = (rec.mimeType || mime || 'video/webm').split(';')[0], blob = new Blob(chunks, { type }), ext = type.includes('mp4') ? 'mp4' : 'webm', name = `🎬 ${D.title.replace(/[\\/:*?"<>|]/g, ' ')}.${ext}`;
+  rfm.last = { blob, name };
+  $('rfm-out').innerHTML = `<div class="axp-done"><b>✅ فیلمەکە ئامادەیە · ${toKuDigits(Math.round(sc.total))} چرکە</b><video controls playsinline src="${URL.createObjectURL(blob)}"></video><button class="rb primary !py-1.5" id="rfm-save">⬇️ پاشەکەوت / ناردن</button></div>`;
+  $('rfm-save').onclick = async () => { try { const f = new File([blob], name, { type }); if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: name }); return; } } catch (e) { if (e && e.name === 'AbortError') return; } downloadBlob(blob, name); };
+  openFilm.replay = true; rfm.on = true; const t1 = performance.now(); const loop = (t) => { if (!rfm.on) return; rfmDraw(g, c.width, c.height, D, sc, ((t - t1) / 1000) % sc.total); rfm.raf = requestAnimationFrame(loop); }; rfm.raf = requestAnimationFrame(loop);
+}
+function rfmStop() { rfm.on = false; cancelAnimationFrame(rfm.raf); }
+
+/* ---------- wiring for part 21 ---------- */
+function initPart21c() {
+  p11Add(`
+.axp-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}.axp-row label{font-size:12px}.axp-chs{display:flex;flex-wrap:wrap;gap:4px;max-height:84px;overflow-y:auto}
+.axp-bar{height:10px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden}.axp-bar i{display:block;height:100%;background:linear-gradient(90deg,#b8860b,#fde68a);transition:width .4s}
+.axp-done{display:flex;flex-direction:column;gap:8px;align-items:stretch;text-align:center;padding:10px;border-radius:14px;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.35)}.axp-done audio,.axp-done video{width:100%;border-radius:10px}
+.lws-prev{width:100%;height:46vh;border:0;border-radius:12px;background:#140d07;box-shadow:0 8px 24px rgba(0,0,0,.4)}.lws-how{font-size:12.5px;line-height:1.9;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.04)}.lws-how ol{padding-inline-start:18px;list-style:decimal}
+#rfm-cv{display:block;width:min(100%,46vh);aspect-ratio:9/16;margin:0 auto;border-radius:16px;box-shadow:0 14px 40px rgba(0,0,0,.6);background:#0c0704}
+`, p11Modal('modal-axp', '💾 کتێبی دەنگی دابەزێنە (MP3)', `<div class="axp-row"><label>لە لاپەڕە<input id="axp-from" type="number" min="1" class="field"></label><label>تا لاپەڕە<input id="axp-to" type="number" min="1" class="field"></label></div>
+  <div class="axp-chs" id="axp-chs"></div><div id="axp-est" class="text-[11.5px] opacity-70 text-center"></div>
+  <label class="flex items-center gap-2 text-[13px]"><input type="checkbox" id="axp-cast"> 🎭 هەر کارەکتەرێک بە دەنگی خۆی (ئەگینا تەنها گێڕەرەوە)</label>
+  <div class="flex gap-2"><button class="rb primary flex-1 !py-2.5" id="axp-go">💾 دروستی بکە</button><button class="rb !py-2.5 hidden" id="axp-cancel">⏹</button></div><div id="axp-prog" class="space-y-2"></div>
+  <p class="text-[10.5px] opacity-55 text-center">دەنگەکان لە «🎙️ ستۆدیۆی دەنگ» هەڵدەبژێردرێن. هەر فەسڵێک لە کوتای ڕۆژانەی دەنگی Gemini دەخوات — فەسڵ بە فەسڵ باشترە (هەتا ٦٠ لاپەڕە جارێک).</p>`) +
+  p11Modal('modal-lws', '🌐 کتێبخانەکەت وەک ماڵپەڕ', `<label class="flex items-center gap-2 text-[13px]"><input type="checkbox" id="lws-c" checked> 🖼️ بەرگی کتێبەکان</label><label class="flex items-center gap-2 text-[13px]"><input type="checkbox" id="lws-q" checked> ✨ دێڕە هایلایتکراوەکانم</label><label class="flex items-center gap-2 text-[13px]"><input type="checkbox" id="lws-s" checked> 📊 ژمارەکانم (لاپەڕە، کات، زنجیرە)</label>
+  <p class="text-[11px] opacity-60">تێبینی و نووسینە تایبەتەکانت ناخرێنە ناو ماڵپەڕەکە.</p><button class="rb primary w-full !py-2.5" id="lws-go">🌐 دروستی بکە</button><div id="lws-out" class="space-y-2"></div>`, true) +
+  p11Modal('modal-rfm', '🎬 فیلمی خوێندنەوەت', `<canvas id="rfm-cv" width="720" height="1280"></canvas><div class="flex gap-2 justify-center"><button class="rb primary !py-2" id="rfm-rec">⏺ وەک ڤیدیۆ پاشەکەوتی بکە</button></div><div id="rfm-out"></div><p class="text-[11px] opacity-60 text-center">لە هایلایتەکانت، ئەو لاپەڕانەی لەسەریان وەستایت و ڕووخسارەکانت (😊) دروست دەکرێت. بۆ ستۆری و ستاتۆس گونجاوە (٩:١٦).</p>`, true));
+
+  // 💾
+  $('axp-chs').addEventListener('click', (e) => { const b = e.target.closest('[data-axp-ch]'); if (!b) return; const [a, z] = b.dataset.axpCh.split('-').map(Number); $('axp-from').value = a; $('axp-to').value = Math.min(z, totalPages()); axEst(); });
+  ['axp-from', 'axp-to'].forEach((id) => $(id).addEventListener('change', axEst));
+  $('axp-go').addEventListener('click', axRun); $('axp-cancel').addEventListener('click', () => { axp.stop = true; });
+  // 🌐
+  $('lws-go').addEventListener('click', lwsMake);
+  // 🎬
+  $('rfm-rec').addEventListener('click', rfmRecord); MODAL_ON_CLOSE['modal-rfm'] = rfmStop;
+
+  // ✨ tiles + palette + settings
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  const tiles = [
+    ['smart-trd', '🎭', 'خوێندنەوەی شانۆیی', openTableRead], ['smart-bc', '👥', 'کۆڕی کتێب', openClub], ['smart-dtv', '🕵️', 'تەختەی نهێنی', () => openBoard()],
+    ['smart-trc', '🔦', 'خوێندنەوە بە مۆم', () => { closeAllPanels(); openModal('modal-trc'); $('trc-snd').checked = settings.trcSound !== false; }], ['smart-axp', '💾', 'کتێبی دەنگی دابەزێنە', openAudioExport], ['smart-tk', '🧑‍🏫', 'فێری منداڵێک بکە', openTeach],
+    ['smart-pnd', '🪶', 'ئاوێنەی پەند', openProverbs], ['smart-lws', '🌐', 'کتێبخانەکەم وەک ماڵپەڕ', openWebsite], ['smart-ilx', '🎨', 'وێنەکانی کتێبەکە', openGallery], ['smart-rfm', '🎬', 'فیلمی خوێندنەوەت', openFilm]];
+  if (grid) grid.insertAdjacentHTML('beforeend', tiles.map(([id, ic, t]) => `<button id="${id}" class="smart-tile"><span>${ic}</span>${t}</button>`).join(''));
+  tiles.forEach(([id, , , fn]) => { const b = $(id); if (b) b.addEventListener('click', () => { closeAllPanels(); fn(); }); });
+  FX.push(
+    { id: 'trd', ic: '🎭', t: 'خوێندنەوەی شانۆیی — خۆت ڕۆڵێک دەگێڕیت', cat: 'listen', run: '#smart-trd', book: 1, kw: 'table read role play script theatre شانۆ ڕۆڵ' },
+    { id: 'bc', ic: '👥', t: 'کۆڕی کتێب — سێ خوێنەر لەگەڵت گفتوگۆ دەکەن', cat: 'story', run: '#smart-bc', book: 1, kw: 'book club discussion group کۆڕ گفتوگۆ' },
+    { id: 'dtv', ic: '🕵️', t: 'تەختەی نهێنی — گومانلێکراو، بەڵگە، دەزووی سوور', cat: 'story', run: '#smart-dtv', book: 1, kw: 'mystery detective board clues suspects نهێنی بەڵگە' },
+    { id: 'trc', ic: '🔦', t: 'خوێندنەوە بە مۆم', cat: 'room', run: '#smart-trc', book: 1, kw: 'candle torch dark horror night مۆم تاریک' },
+    { id: 'axp', ic: '💾', t: 'کتێبی دەنگی دابەزێنە (MP3)', cat: 'listen', run: '#smart-axp', book: 1, kw: 'audiobook mp3 download export offline کتێبی دەنگی' },
+    { id: 'tk', ic: '🧑‍🏫', t: 'فێری منداڵێک بکە — بزانە چەندت تێگەیشتووە', cat: 'learn', run: '#smart-tk', book: 1, kw: 'teach child feynman explain understanding فێرکردن' },
+    { id: 'pnd', ic: '🪶', t: 'ئاوێنەی پەند — پەندی کوردی بۆ ئەم فەسڵە', cat: 'understand', run: '#smart-pnd', book: 1, kw: 'proverb kurdish folk wisdom پەند' },
+    { id: 'lws', ic: '🌐', t: 'کتێبخانەکەم وەک ماڵپەڕ', cat: 'share', run: '#smart-lws', book: 0, kw: 'website library page share html ماڵپەڕ' },
+    { id: 'ilx', ic: '🎨', t: 'وێنەکانی کتێبەکە — وێنەیەک بۆ هەر فەسڵێک', cat: 'story', run: '#smart-ilx', book: 1, kw: 'illustration picture art image drawing وێنە' },
+    { id: 'rfm', ic: '🎬', t: 'فیلمی خوێندنەوەت — ڤیدیۆیەکی ٣٠ چرکەیی', cat: 'share', run: '#smart-rfm', book: 1, kw: 'film video story recap share فیلم ڤیدیۆ' },
+  );
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
