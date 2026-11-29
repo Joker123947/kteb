@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 15:45';
+    window.__APP_BUILD__ = '2026-11-29 19:11';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8592,6 +8592,7 @@ function initFeatures() {
   try { initPart21b(); } catch (e) { console.error('initPart21b', e); }
   try { initPart21c(); } catch (e) { console.error('initPart21c', e); }
   try { initPart22a(); } catch (e) { console.error('initPart22a', e); }
+  try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -28166,6 +28167,1255 @@ body.cine-on.cine-read:not(.cine-lite):has(#reader-view:not(.hidden)) #cine-bg .
   if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-cine" class="smart-tile"><span>🎬</span>پاشبنەمای سینەمایی</button>');
   const t = $('smart-cine'); if (t) t.addEventListener('click', () => { closeAllPanels(); openCine(); });
   FX.push({ id: 'cine', ic: '🎬', t: 'پاشبنەمای سینەمایی — قەڵا، هەورامان، نەورۆز', cat: 'room', run: '#smart-cine', book: 0, kw: 'background wallpaper cinematic citadel newroz hawraman پاشبنەما قەڵا' });
+}
+
+/* =====================================================================
+   PART 23a — 👥 FRIENDS: accounts, friend IDs, online status, points,
+   leaderboard, each other's library, feed and monthly medals.
+   Backend: your own free Firebase project (Auth + Firestore, Spark plan).
+   Books themselves NEVER go to the cloud: only titles, covers (tiny),
+   progress and points. Lent books travel device-to-device.
+   Light for old iPads: the Firebase code (≈170 KB) is loaded only after
+   you sign in, a few seconds after the app is idle — never while reading
+   is starting — and nothing runs while the app is in the background.
+   ===================================================================== */
+const FZ_CFG = 'kurdish_fz_cfg_v1', FZ_PTS = 'kurdish_fz_pts_v1', FZ_LOC = 'kurdish_fz_local_v1', FZ_IN = 'kurdish_fz_in_v1', FZ_SH = 'kurdish_fz_shelf_v1';
+const FZ_AV = ['🦁', '🐺', '🦅', '🐎', '🌸', '🌙', '🔥', '📚', '🦋', '🐱', '🌿', '⭐', '🏔️', '🕊️', '🍎', '☕'];
+const fz = { L: null, app: null, auth: null, db: null, user: null, me: null, cfg: null, loading: null, wired: false, rest: false, subs: {}, friends: {}, reqIn: {}, reqOut: {}, chats: {}, rings: {}, loans: {}, races: {}, bootAt: Date.now(), pv: null, hidAt: 0, hidMs: 0, syncT: 0, beatT: 0, shelfT: 0, tab: 'friends', sub: '', chat: '', msgs: [], seenN: {}, lbP: 'wk', err: '' };
+const fzU = () => (fz.user ? fz.user.uid : '');
+const fzJ = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || '') || d; } catch { return d; } };
+const fzS = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const fzKey = (fp) => String(fp || '').replace(/[^a-zA-Z0-9]/g, '_').slice(0, 120) || 'x';
+const fzD = (...p) => fz.L.doc(fz.db, ...p), fzC = (...p) => fz.L.collection(fz.db, ...p);
+function fzLoc() { const l = fzJ(FZ_LOC, null) || {}; l.locks = l.locks || {}; l.borrowed = l.borrowed || {}; l.done = l.done || {}; return l; }
+function fzLocSave(l) { fzS(FZ_LOC, l); }
+function fzAgo(t) {
+  if (!t) return 'هەرگیز'; const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 90) return 'ئێستا'; if (s < 3600) return toKuDigits(Math.round(s / 60)) + ' خولەک لەمەوبەر';
+  if (s < 86400) return toKuDigits(Math.round(s / 3600)) + ' کاتژمێر لەمەوبەر'; return toKuDigits(Math.round(s / 86400)) + ' ڕۆژ لەمەوبەر';
+}
+function fzOnline(u) { return !!(u && u.so !== false && u.on && Date.now() - (u.seen || 0) < (window.__FZ_ONLINE_MS__ || 150000)); }
+function fzDot(u) { return u && u.so === false ? '<i class="fz-dot hide" title="نادیار"></i>' : `<i class="fz-dot ${fzOnline(u) ? 'on' : ''}" title="${fzOnline(u) ? 'لە خەتە' : 'لە خەت نییە'}"></i>`; }
+function fzStatus(u) { if (!u) return ''; if (u.so === false) return '⚪ نادیار'; return fzOnline(u) ? '🟢 لە خەتە' : '⚪ ' + fzAgo(u.seen); }
+function fzErr(e) {
+  const c = String((e && (e.code || e.message)) || e || '');
+  console.warn('fz', c);
+  if (/network|unavailable|offline|Failed to fetch/i.test(c)) return '📴 ئینتەرنێت نییە یان لاوازە — دواتر هەوڵ بدەرەوە';
+  if (/permission/i.test(c)) return '🔒 ڕێگە نەدرا — دڵنیابە «یاساکان»ـی Firebase بە تەواوی دانراون (ڕێکخستن ← یاساکان)';
+  if (/email-already/i.test(c)) return 'ئەم ئیمەیڵە پێشتر ئەکاونتی هەیە — «چوونەژوورەوە» دابگرە';
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login/i.test(c)) return 'ئیمەیڵ یان وشەی نهێنی هەڵەیە';
+  if (/weak-password/i.test(c)) return 'وشەی نهێنی دەبێت لانی کەم ٦ پیت بێت';
+  if (/invalid-email/i.test(c)) return 'ئیمەیڵەکە دروست نییە';
+  if (/too-many/i.test(c)) return 'هەوڵی زۆر درا — چەند خولەکێک چاوەڕێ بکە';
+  if (/operation-not-allowed/i.test(c)) return 'لە Firebase «Email/Password» هەڵنەکراوە — هەنگاوی ٢ی ڕێنماییەکە';
+  if (/api-key|invalid-api|app\/|configuration/i.test(c)) return 'ڕێکخستنی Firebase هەڵەیە — دووبارە دایبنێ';
+  if (/quota|resource-exhausted/i.test(c)) return 'سنووری خۆڕایی ئەمڕۆی Firebase تەواو بوو — سبەی دووبارە کار دەکات';
+  return '⚠️ ' + c.replace(/^FirebaseError:\s*/, '').slice(0, 120);
+}
+
+/* ---------------- ⭐ points: counted on this device, honest by design ---------------- */
+function fzPts() { const p = fzJ(FZ_PTS, null) || {}; p.d = p.d || {}; p.cr = p.cr || {}; p.fin = p.fin || {}; p.evq = p.evq || []; return p; }
+function fzDayNum(d = new Date()) { return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 864e5); }
+function fzWeekKey(d = new Date()) { const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())); const day = t.getUTCDay() || 7; t.setUTCDate(t.getUTCDate() + 4 - day); const y0 = new Date(Date.UTC(t.getUTCFullYear(), 0, 1)); return t.getUTCFullYear() + '-W' + Math.ceil(((t - y0) / 864e5 + 1) / 7); }
+function fzMonthKey(d = new Date()) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+function fzDayPts(x) { return (x.p || 0) + (x.b || 0) * 50 + ((x.p || 0) >= 5 ? 5 : 0); }
+function fzStats(P) {
+  P = P || fzPts();
+  const now = new Date(), wk = fzWeekKey(now), mk = fzMonthKey(now), pm = new Date(now.getFullYear(), now.getMonth() - 1, 15), pmk = fzMonthKey(pm);
+  const st = { wk, wp: 0, mk, mp: 0, pmk, pmp: 0, ap: 0, pg: 0, bk: 0, mn: 0, sk: 0, td: 0 };
+  for (const [k, x] of Object.entries(P.d)) {
+    const d = new Date(k + 'T12:00:00'), v = fzDayPts(x);
+    st.ap += v; st.pg += x.p || 0; st.bk += x.b || 0; st.mn += (x.m || 0);
+    if (fzWeekKey(d) === wk) st.wp += v;
+    const m = fzMonthKey(d); if (m === mk) st.mp += v; else if (m === pmk) st.pmp += v;
+  }
+  st.mn = Math.round(st.mn / 60000);
+  st.td = (P.d[todayKey()] || {}).p || 0;
+  const t = new Date(); if (!((P.d[todayKey(t)] || {}).p >= 5)) t.setDate(t.getDate() - 1);
+  while ((P.d[todayKey(t)] || {}).p >= 5) { st.sk++; t.setDate(t.getDate() - 1); }
+  return st;
+}
+/** a page counts only after you really stayed on it (≥6 s each), once per 30 days, at most 600 a day */
+function fzTrack(why) {
+  const now = Date.now(), b = state.activeBook, prev = fz.pv;
+  let changed = false;
+  if (prev) {
+    const el = Math.max(0, Math.min(now - prev.t - fz.hidMs, 15 * 60000));
+    const P = fzPts(), k = todayKey(), day = P.d[k] || (P.d[k] = { p: 0, m: 0, b: 0 }), dn = fzDayNum();
+    if (el >= 1000) { day.m = (day.m || 0) + Math.min(el, 180000); changed = true; }
+    const MIN = window.__FZ_MIN__ || 6000;
+    const n = Math.min(prev.pages.length, Math.floor(el / MIN));
+    const cr = P.cr[prev.id] || (P.cr[prev.id] = {});
+    for (const pg of prev.pages.slice(0, n)) {
+      if (day.p >= 600) break;
+      if (cr[pg] && dn - cr[pg] < 30) continue;
+      cr[pg] = dn; day.p++; changed = true;
+    }
+    const got = Object.keys(cr).length;
+    if (!P.fin[prev.id] && prev.tot > 2 && got >= prev.tot * 0.5 && prev.pages.some((x) => x >= prev.tot - 1) && n > 0) {
+      P.fin[prev.id] = dn; day.b = (day.b || 0) + 1; changed = true;
+      P.evq.push({ t: 'fin', s: prev.title, at: now });
+      showToast(`🏆 «${prev.title}» تەواو بوو — +٥٠ خاڵ`, 'success');
+    }
+    if (changed) { const cut = dn - 400; for (const dk of Object.keys(P.d)) if (fzDayNum(new Date(dk + 'T12:00:00')) < cut) delete P.d[dk]; fzS(FZ_PTS, P); }
+  }
+  fz.pv = b && why !== 'close' ? { id: b.id, title: b.title, tot: b.totalPages, pages: (typeof visiblePages === 'function' ? visiblePages() : [state.bookState && state.bookState.currentPage]).filter(Boolean), t: now } : null;
+  fz.hidMs = 0;
+  if (changed) { fzDirty(); try { fzRaceTick(); } catch {} }
+}
+function fzDirty(ms) { if (!fz.user) return; clearTimeout(fz.syncT); fz.syncT = setTimeout(fzBeat, ms != null ? ms : 40000); }
+
+/* ---------------- 🔌 Firebase (loaded only when needed) ---------------- */
+function fzCfg() { return fzJ(FZ_CFG, null); }
+function fzParseCfg(txt) {
+  const s = String(txt || ''), g = (k) => { const m = s.match(new RegExp(`["']?${k}["']?\\s*[:=]\\s*["']([^"']+)["']`)); return m ? m[1].trim() : ''; };
+  let o = null; try { const j = JSON.parse(s.trim()); if (j && j.apiKey) o = j; } catch {}
+  o = o || { apiKey: g('apiKey'), authDomain: g('authDomain'), projectId: g('projectId'), storageBucket: g('storageBucket'), messagingSenderId: g('messagingSenderId'), appId: g('appId') };
+  if (!o.apiKey || !o.projectId || !/^AIza[\w-]{20,}$/.test(o.apiKey) && !window.__FZ_ANYKEY__) return null;
+  if (!o.authDomain) o.authDomain = o.projectId + '.firebaseapp.com';
+  Object.keys(o).forEach((k) => { if (!o[k]) delete o[k]; });
+  return o;
+}
+async function fzLib() {
+  if (fz.L) return fz.L;
+  const urls = [window.__KFB_URL__, (() => { try { return location.protocol.startsWith('http') ? new URL('kfb1.js', location.href).href : ''; } catch { return ''; } })(), 'https://joker123947.github.io/kteb/kfb1.js'].filter(Boolean);
+  let last = null;
+  for (const u of urls) { try { fz.L = await import(u); return fz.L; } catch (e) { last = e; console.warn('fz lib', u, e && e.message); } }
+  throw last || new Error('lib');
+}
+function fzStart() {
+  if (fz.loading) return fz.loading;
+  const cfg = fzCfg(); if (!cfg) return Promise.resolve(false);
+  fz.loading = (async () => {
+    const L = await fzLib();
+    fz.cfg = cfg;
+    fz.app = L.initializeApp(cfg, 'kteb-friends');
+    fz.auth = L.initializeAuth(fz.app, { persistence: [L.indexedDBLocalPersistence, L.browserLocalPersistence] });
+    fz.db = L.initializeFirestore(fz.app, {});
+    L.onAuthStateChanged(fz.auth, fzOnAuth);
+    return true;
+  })().catch((e) => { fz.loading = null; fz.err = fzErr(e); fzRender(); throw e; });
+  return fz.loading;
+}
+function fzOnAuth(u) {
+  const was = fzU();
+  fz.user = u ? { uid: u.uid, email: u.email } : null;
+  if (fz.user) { try { localStorage.setItem(FZ_IN, '1'); } catch {} if (was !== fz.user.uid) fzWire(); }
+  else { try { localStorage.removeItem(FZ_IN); } catch {} fzUnwire(); }
+  fzRender(); fzBadge();
+}
+function fzSub(key, ref, fn) {
+  if (fz.subs[key]) { try { fz.subs[key](); } catch {} }
+  fz.subs[key] = fz.L.onSnapshot(ref, (s) => { try { fn(s); } catch (e) { console.error('fz ' + key, e); } }, (e) => { console.warn('fz sub ' + key, e && (e.code || e.message)); delete fz.subs[key]; if (key.startsWith('fu:')) { const f = fz.friends[key.slice(3)]; if (f) f.u = f.u || null; } });
+}
+function fzUnsub(key) { if (fz.subs[key]) { try { fz.subs[key](); } catch {} delete fz.subs[key]; } }
+function fzUnwire() {
+  Object.keys(fz.subs).forEach(fzUnsub);
+  Object.assign(fz, { me: null, meLoaded: false, wired: false, rest: false, friends: {}, reqIn: {}, reqOut: {}, chats: {}, rings: {}, loans: {}, races: {}, chat: '', msgs: [] });
+  clearInterval(fz.beatT); fz.beatT = 0;
+}
+function fzWire() {
+  fzUnwire(); fz.wired = true;
+  const me = fzU();
+  fzSub('me', fzD('users', me), (s) => {
+    fz.me = s.exists() ? s.data() : null; fz.meLoaded = true;
+    if (fz.me && fz.me.h && !fz.rest) fzWireRest();
+    fzRender();
+  });
+}
+function fzWireRest() {
+  fz.rest = true; const me = fzU(), L = fz.L;
+  fzSub('friends', fzC('users', me, 'friends'), (s) => {
+    const ids = new Set(s.docs.map((d) => d.id));
+    for (const id of Object.keys(fz.friends)) if (!ids.has(id)) { fzUnsub('fu:' + id); delete fz.friends[id]; }
+    s.docs.forEach((d) => {
+      if (fz.friends[d.id]) return;
+      fz.friends[d.id] = { id: d.id, at: d.data().at, u: null };
+      fzSub('fu:' + d.id, fzD('users', d.id), (us) => { const f = fz.friends[d.id]; if (!f) return; const wasOn = fzOnline(f.u); f.u = us.exists() ? us.data() : null; if (f.u && !wasOn && fzOnline(f.u) && Date.now() - fz.bootAt > 8000) fzToastOnce('on:' + d.id + ':' + Math.floor(Date.now() / 600000), `🟢 ${f.u.n} ئێستا لە خەتە`); fzRender(); try { fzLoanTick(); } catch {} });
+    });
+    fzRender();
+  });
+  fzSub('reqIn', L.query(fzC('requests'), L.where('to', '==', me)), (s) => {
+    const nw = {}; s.docs.forEach((d) => { nw[d.id] = d.data(); if (!fz.reqIn[d.id] && d.data().at > fz.bootAt - 5000) fzToastOnce('rq:' + d.id, `👋 ${d.data().fn} دەیەوێت ببێتە هاوڕێت`); });
+    fz.reqIn = nw; fzRender(); fzBadge();
+  });
+  fzSub('reqOut', L.query(fzC('requests'), L.where('from', '==', me)), (s) => { const nw = {}; s.docs.forEach((d) => { nw[d.id] = d.data(); }); fz.reqOut = nw; fzRender(); });
+  try { fzWireB(); } catch (e) { console.error('fz wireB', e); }
+  clearInterval(fz.beatT); fz.beatT = setInterval(() => { if (!document.hidden) fzBeat(); }, window.__FZ_BEAT__ || 90000);
+  setTimeout(fzBeat, 600); setTimeout(fzShelfSync, window.__FZ_SHELF_DELAY__ || 4000);
+  if (fz.pendingAdd) { const h = fz.pendingAdd; fz.pendingAdd = ''; fzFind(h).then((r) => { fzUI.found = r; fz.tab = 'friends'; fzRender(); }).catch(() => {}); }
+}
+let fzBeating = false;
+async function fzBeat() {
+  if (!fz.user || !fz.me || !fz.me.h || fzBeating) return;
+  fzBeating = true; clearTimeout(fz.syncT);
+  try {
+    const P = fzPts(), st = fzStats(P), on = !document.hidden, so = settings.fzShowOnline !== false;
+    const patch = { st, so, on: so && on, seen: so ? Date.now() : 0 };
+    const b = state.activeBook, hide = settings.fzHide || {}, loc = fzLoc();
+    if (b && !hide[b.id] && !loc.borrowed[b.id]) patch.cur = { t: b.title, p: progressPct(state.bookState, b.totalPages), at: Date.now() };
+    else if (b && loc.borrowed[b.id]) patch.cur = { t: b.title, p: progressPct(state.bookState, b.totalPages), at: Date.now(), bor: 1 };
+    await fz.L.updateDoc(fzD('users', fzU()), patch);
+    if (P.evq.length) { const q = P.evq.splice(0, 10); fzS(FZ_PTS, P); for (const e of q) await fzEvent(e.t, e.s, e.at).catch(() => {}); }
+    fzMedals(st);
+  } catch (e) { console.warn('fz beat', e && (e.code || e.message)); }
+  fzBeating = false;
+}
+async function fzEvent(t, s, at) {
+  if (!fz.user) { const P = fzPts(); P.evq.push({ t, s, at: at || Date.now() }); fzS(FZ_PTS, P); return; }
+  await fz.L.setDoc(fzD('users', fzU(), 'ev', uid('e')), { t, s: String(s || '').slice(0, 160), at: at || Date.now(), r: {} });
+}
+/** 🏅 you were #1 among your friends last month → a medal that stays on your profile */
+function fzMedals(st) {
+  const fr = Object.values(fz.friends).filter((f) => f.u && f.u.st); if (!fr.length || !fz.me) return;
+  const LM = st.pmk; if ((fz.me.md || []).some((x) => x.m === LM)) return;
+  const val = (s) => (s.mk === LM ? s.mp : s.pmk === LM ? s.pmp : 0), mine = st.pmp;
+  if (mine <= 0 || !fr.every((f) => val(f.u.st) < mine)) return;
+  const md = (fz.me.md || []).concat([{ m: LM, n: fr.length + 1 }]).slice(-36);
+  fz.L.updateDoc(fzD('users', fzU()), { md }).then(() => { fzEvent('medal', LM); showToast('🏅 پیرۆزە! مانگی ڕابردوو یەکەمی هاوڕێکانت بوویت', 'success'); }).catch(() => {});
+}
+const fzToasted = new Set();
+function fzToastOnce(k, msg, kind) { if (fzToasted.has(k)) return; fzToasted.add(k); showToast(msg, kind || 'info'); try { haptic(15); } catch {} }
+
+/* ---------------- 👤 account + friend ID ---------------- */
+async function fzSignup(email, pw, login) {
+  await fzStart();
+  const L = fz.L;
+  if (login) await L.signInWithEmailAndPassword(fz.auth, email.trim(), pw);
+  else await L.createUserWithEmailAndPassword(fz.auth, email.trim(), pw);
+}
+async function fzSaveProfile(name, av, handle) {
+  const L = fz.L, me = fzU(); handle = String(handle || '').trim().toLowerCase().replace(/^@/, '');
+  name = String(name || '').trim().slice(0, 30);
+  if (!name) throw new Error('ناوێک بنووسە');
+  if (!/^[a-z0-9_.]{3,20}$/.test(handle)) throw new Error('ئایدی: ٣ تا ٢٠ پیتی ئینگلیزی بچووک، ژمارە، _ یان .');
+  const hs = await L.getDoc(fzD('handles', handle));
+  if (hs.exists() && hs.data().uid !== me) throw new Error('ئەم ئایدییە هی کەسێکی ترە — یەکێکی تر هەڵبژێرە');
+  const old = fz.me && fz.me.h;
+  const b = L.writeBatch(fz.db);
+  b.set(fzD('handles', handle), { uid: me, n: name, av });
+  const base = fz.me ? {} : { at: Date.now(), so: true, on: true, seen: Date.now(), st: fzStats(), md: [] };
+  b.set(fzD('users', me), Object.assign(base, { n: name, av, h: handle }), { merge: true });
+  await b.commit();
+  if (old && old !== handle) await L.deleteDoc(fzD('handles', old)).catch(() => {});
+  settings.readerName = settings.readerName || name; saveSettings();
+}
+async function fzFind(h) {
+  h = String(h || '').trim().toLowerCase().replace(/^@/, '').replace(/\s+/g, '');
+  if (!h) return null;
+  const s = await fz.L.getDoc(fzD('handles', h));
+  return s.exists() ? Object.assign({ h }, s.data()) : { h, none: 1 };
+}
+async function fzRequest(r) {
+  const L = fz.L, me = fzU();
+  if (r.uid === me) { showToast('ئەمە ئایدی خۆتە 🙂', 'info'); return; }
+  if (fz.friends[r.uid]) { showToast('پێشتر هاوڕێن 🤝', 'info'); return; }
+  if (fz.reqIn[r.uid + '_' + me]) { await fzAccept(r.uid + '_' + me); return; }
+  await L.setDoc(fzD('requests', me + '_' + r.uid), { from: me, to: r.uid, fn: fz.me.n, fa: fz.me.av || '🙂', fh: fz.me.h, tn: r.n, ta: r.av || '🙂', at: Date.now() });
+  showToast(`📨 داوای هاوڕێیەتی نێردرا بۆ ${r.n}`, 'success');
+}
+async function fzAccept(id) {
+  const L = fz.L, me = fzU(), r = fz.reqIn[id]; if (!r) return;
+  const b = L.writeBatch(fz.db), at = Date.now();
+  b.set(fzD('users', me, 'friends', r.from), { at });
+  b.set(fzD('users', r.from, 'friends', me), { at });
+  await b.commit();
+  await L.deleteDoc(fzD('requests', id)).catch(() => {});
+  showToast(`🤝 ئێستا تۆ و ${r.fn} هاوڕێن`, 'success');
+}
+async function fzDecline(id) { await fz.L.deleteDoc(fzD('requests', id)); }
+async function fzUnfriend(fid) {
+  const f = fz.friends[fid], n = (f && f.u && f.u.n) || 'ئەم هاوڕێیە';
+  if (!(await confirmDialog({ title: '💔 لابردنی هاوڕێ', message: `${n} لە لیستی هاوڕێکانت لادەبرێت و ئیتر کتێبخانە و ڕیزبەندی یەکتر نابینن.`, okText: 'لابردن', danger: true }))) return;
+  const b = fz.L.writeBatch(fz.db); b.delete(fzD('users', fzU(), 'friends', fid)); b.delete(fzD('users', fid, 'friends', fzU())); await b.commit();
+  fz.sub = ''; fzRender();
+}
+
+/* ---------------- 📚 my shelf, as my friends see it ---------------- */
+function fzThumb(src) {
+  return new Promise((ok) => { if (!src) return ok(''); const im = new Image(); im.onload = () => { const c = document.createElement('canvas'); c.width = 84; c.height = Math.round(84 * Math.min(1.6, im.height / im.width || 1.4)); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); const u = c.toDataURL('image/jpeg', 0.6); c.width = c.height = 0; ok(u.length < 24000 ? u : ''); }; im.onerror = () => ok(''); im.src = src; });
+}
+let fzShelfBusy = false;
+async function fzShelfSync() {
+  if (!fz.user || !fz.me || !fz.me.h || fzShelfBusy) return;
+  fzShelfBusy = true;
+  try {
+    const all = await storage.getAllBooksWithStates(), loc = fzLoc(), hide = settings.fzHide || {}, old = fzJ(FZ_SH, null) || {}, nw = {};
+    const lockedBy = {}; for (const [id, x] of Object.entries(loc.locks)) lockedBy[id] = x;
+    let writes = 0;
+    for (const { book, state: s } of all) {
+      if (hide[book.id] || loc.borrowed[book.id]) continue;
+      const k = fzKey(bookFp(book)), pct = progressPct(s, book.totalPages);
+      const d = { t: book.title, p: pct, f: pct >= 100 || !!(stats.finished && stats.finished[book.id]), n: book.totalPages, k: book.kind || 'pdf', fp: bookFp(book), at: s.lastOpened || book.createdAt || 0, lend: (book.kind || 'pdf') === 'pdf' && !settings.fzNoLend, lent: lockedBy[book.id] ? { n: lockedBy[book.id].n, due: lockedBy[book.id].due || 0 } : null };
+      const h = p11Hash(JSON.stringify(d) + (book.coverDataUrl ? book.coverDataUrl.length : 0));
+      nw[k] = h;
+      if (old[k] === h || writes >= 30) { if (writes >= 30) delete nw[k]; continue; }
+      if (!old[k]) d.c = await fzThumb(book.coverDataUrl);
+      await fz.L.setDoc(fzD('users', fzU(), 'shelf', k), d, { merge: true }); writes++;
+    }
+    for (const k of Object.keys(old)) if (!nw[k]) { await fz.L.deleteDoc(fzD('users', fzU(), 'shelf', k)).catch(() => {}); writes++; }
+    fzS(FZ_SH, nw);
+  } catch (e) { console.warn('fz shelf', e && (e.code || e.message)); }
+  fzShelfBusy = false;
+}
+async function fzFriendShelf(fid) {
+  const s = await fz.L.getDocs(fz.L.query(fzC('users', fid, 'shelf'), fz.L.orderBy('at', 'desc'), fz.L.limit(300)));
+  return s.docs.map((d) => Object.assign({ key: d.id }, d.data()));
+}
+async function fzFeed() {
+  const L = fz.L, who = [fzU(), ...Object.keys(fz.friends)], out = [];
+  await Promise.all(who.map(async (u) => { try { const s = await L.getDocs(L.query(fzC('users', u, 'ev'), L.orderBy('at', 'desc'), L.limit(10))); s.docs.forEach((d) => out.push(Object.assign({ id: d.id, u }, d.data()))); } catch (e) { console.warn('fz feed', u, e && e.code); } }));
+  return out.sort((a, b) => b.at - a.at).slice(0, 40);
+}
+async function fzReact(ev, emo) {
+  const k = 'r.' + fzU(), cur = (ev.r || {})[fzU()];
+  await fz.L.updateDoc(fzD('users', ev.u, 'ev', ev.id), { [k]: cur === emo ? fz.L.deleteField() : emo });
+}
+
+function fzHash(wait) {
+  const hsh = location.hash || '';
+  if (hsh.startsWith('#fzcfg=')) {
+    try { const j = JSON.parse(decodeURIComponent(escape(atob(hsh.slice(7).replace(/-/g, '+').replace(/_/g, '/'))))); if (fzParseCfg(JSON.stringify(j))) { const had = fzCfg(); fzS(FZ_CFG, j); if (had && fz.app && had.projectId !== j.projectId) { location.hash = ''; location.reload(); return; } setTimeout(() => { showToast('👥 ڕێکخستنی هاوڕێکان وەرگیرا — ئێستا ئەکاونتێک دروست بکە', 'success'); openFz(); }, wait); } } catch (e) { console.warn('fzcfg', e); }
+    try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+  } else if (hsh.startsWith('#fzadd=')) {
+    const h = decodeURIComponent(hsh.slice(7)); try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+    setTimeout(async () => { fz.pendingAdd = h; openFz('friends'); if (fz.me && fz.me.h && fz.L) { fz.pendingAdd = ''; try { fzUI.found = await fzFind(h); fzRender(true); } catch {} } }, wait);
+  }
+}
+/* ---------------- 🔁 hooks into the reader ---------------- */
+function initPart23a() {
+  const pAfter = afterPageChange; afterPageChange = function () { const r = pAfter.apply(this, arguments); try { fzTrack('page'); } catch (e) { console.warn('fz track', e); } return r; };
+  const pClose = onBookClosedFeatures; onBookClosedFeatures = function () { try { fzTrack('close'); } catch {} fzDirty(3000); return pClose.apply(this, arguments); };
+  const pOpen = onBookOpenedFeatures; onBookOpenedFeatures = function () { const r = pOpen.apply(this, arguments); setTimeout(() => { try { fzTrack('open'); } catch {} fzDirty(5000); }, 300); return r; };
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { fz.hidAt = Date.now(); if (fz.user && fz.me) { try { fzTrack('hide'); } catch {} fzBeat(); } }
+    else { if (fz.hidAt) fz.hidMs += Date.now() - fz.hidAt; fz.hidAt = 0; if (fz.user && fz.me) setTimeout(fzBeat, 800); }
+  });
+  // links: #fzcfg=… (setup from a friend) · #fzadd=handle (add me)
+  fzHash(1500); window.addEventListener('hashchange', () => fzHash(200));
+  // signed in before → connect quietly once the app is idle (later on slow iPads, never in the background)
+  if (fzCfg() && localStorage.getItem(FZ_IN) && settings.fzAuto !== false) {
+    const slow = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) || (typeof cine !== 'undefined' && cine.lite);
+    const go = () => { if (document.hidden) { document.addEventListener('visibilitychange', go, { once: true }); return; } fzStart().catch(() => {}); };
+    setTimeout(() => { (window.requestIdleCallback || ((f) => setTimeout(f, 50)))(go, { timeout: 4000 }); }, window.__FZ_BOOT__ != null ? window.__FZ_BOOT__ : slow ? 15000 : 6000);
+  }
+  try { initPart23b(); } catch (e) { console.error('initPart23b', e); }
+  try { initPart23c(); } catch (e) { console.error('initPart23c', e); }
+}
+
+/* =====================================================================
+   PART 23b — 💬 chat · 🎙️ voice messages · 📞 calls · 📚 lending · ⚔️ races
+   Lending really moves the book: while it is lent, the owner cannot open
+   it (it shows "📤 with Aso"); the borrower's copy is deleted the moment
+   it is returned or taken back. The PDF goes straight from device to device
+   (no size limit, nothing stored in the cloud). Only if the friend is
+   offline, a book up to 60 MB waits in a temporary "mailbox" that is
+   emptied as soon as it is picked up.
+   ===================================================================== */
+const FZ_BOX_MAX = 60 * 1024 * 1024, FZ_BOX_CHUNK = 700 * 1024;
+const fzX = { rec: null, call: null, ringT: 0, ringCtx: null, send: {}, recv: {}, raceT: 0 };
+const fzCid = (fid) => [fzU(), fid].sort().join('_');
+function fzName(fid) { const f = fz.friends[fid]; return (f && f.u && f.u.n) || 'هاوڕێ'; }
+function fzPeerOpts() { return Object.assign({ debug: 0, config: typeof NR_ICE !== 'undefined' ? NR_ICE : undefined, pingInterval: 4000 }, window.__NR_PEER_OPTS__ || {}); }
+async function fzPeer(id) {
+  const Peer = await cmpPeerLib();
+  const p = new Peer(id, fzPeerOpts());
+  await new Promise((ok, no) => { const t = setTimeout(() => no(new Error('peer timeout')), 15000); p.on('open', () => { clearTimeout(t); ok(); }); p.on('error', (e) => { clearTimeout(t); no(e); }); });
+  return p;
+}
+
+function fzWireB() {
+  const me = fzU(), L = fz.L;
+  fzSub('chats', L.query(fzC('chats'), L.where('m', 'array-contains', me)), (s) => {
+    const nw = {};
+    s.docs.forEach((d) => {
+      const c = d.data(); nw[d.id] = c; const l = c.last || {};
+      const unread = l.f && l.f !== me && l.at > ((c.rd || {})[me] || 0);
+      const open = fz.chat && fzCid(fz.chat) === d.id && fzIsOpen();
+      if (unread && !open && l.at > fz.bootAt) fzToastOnce('m:' + d.id + ':' + l.at, `💬 ${fzName(l.f)}: ${String(l.s || '').slice(0, 70)}`);
+    });
+    fz.chats = nw; fzRender(); fzBadge();
+  });
+  fzSub('rings', L.query(fzC('rings'), L.where('to', '==', me)), (s) => {
+    const nw = {}; s.docs.forEach((d) => { nw[d.id] = d.data(); }); fz.rings = nw; fzRingTick();
+  });
+  fzSub('loans', L.query(fzC('loans'), L.where('m', 'array-contains', me)), (s) => {
+    const nw = {}; s.docs.forEach((d) => { nw[d.id] = Object.assign({ id: d.id }, d.data()); });
+    const old = fz.loans; fz.loans = nw;
+    for (const x of Object.values(nw)) {
+      const o = old[x.id];
+      if (x.o === me && x.st === 'req' && !o && x.at > fz.bootAt - 5000) fzToastOnce('lr:' + x.id, `📩 ${x.bn} داوای قەرزی «${x.t}»ـی کرد`);
+      if (x.b === me && x.st === 'no' && o && o.st !== 'no') showToast(`📕 ${x.on} ئێستا ناتوانێت «${x.t}» قەرز بدات`, 'info');
+    }
+    fzLoanTick(); fzRender(); fzBadge();
+  });
+  fzSub('races', L.query(fzC('races'), L.where('m', 'array-contains', me)), (s) => {
+    const nw = {}; s.docs.forEach((d) => { nw[d.id] = Object.assign({ id: d.id }, d.data()); });
+    for (const r of Object.values(nw)) { const o = fz.races[r.id]; if (r.win && o && !o.win) showToast(r.win === me ? `🏁 بردتەوە! یەکەم کەس بوویت «${r.t}»ـت تەواو کرد` : `🏁 ${fzName(r.win)} پێشبڕکێی «${r.t}»ـی بردەوە`, r.win === me ? 'success' : 'info'); }
+    fz.races = nw; fzRender();
+  });
+  // tidy: my old rings
+  setTimeout(async () => { try { const s = await L.getDocs(L.query(fzC('rings'), L.where('from', '==', me))); s.docs.forEach((d) => { if (Date.now() - (d.data().at || 0) > 864e5) L.deleteDoc(d.ref).catch(() => {}); }); } catch {} }, 20000);
+}
+function fzIsOpen() { const m = $('modal-fz'); return !!(m && !m.classList.contains('hidden')); }
+
+/* ---------------- 💬 chat ---------------- */
+async function fzSendMsg(fid, m) {
+  const L = fz.L, me = fzU(), cid = fzCid(fid), at = Date.now();
+  const prev = m.t === 'v' ? '🎙️ پەیامی دەنگی' : m.t === 'rec' ? '📚 پێشنیاری کتێب: ' + ((m.x && m.x.t) || '') : m.t === 'nr' ? '🌙 بانگهێشت بۆ خوێندنەوەی پێکەوە' : m.t === 'race' ? '⚔️ پێشبڕکێ: ' + (m.s || '') : String(m.s || '');
+  await L.setDoc(fzD('chats', cid), { m: [fzU(), fid].sort(), last: { s: prev.slice(0, 120), f: me, at }, rd: { [me]: at } }, { merge: true });
+  await L.setDoc(fzD('chats', cid, 'msgs', uid('m')), Object.assign({ f: me, at }, m));
+}
+function fzOpenChat(fid) {
+  fz.chat = fid; fz.tab = 'chat'; fz.msgs = []; fz.msgsReady = false;
+  const cid = fzCid(fid), L = fz.L;
+  fzSub('msgs', L.query(fzC('chats', cid, 'msgs'), L.orderBy('at', 'desc'), L.limit(80)), (s) => {
+    fz.msgs = s.docs.map((d) => Object.assign({ id: d.id }, d.data())).reverse(); fz.msgsReady = true;
+    fzMarkRead(); fzRender();
+    setTimeout(() => { const b = $('fz-thread'); if (b) b.scrollTop = b.scrollHeight; }, 30);
+  });
+  fzRender();
+}
+function fzCloseChat() { fzUnsub('msgs'); fz.chat = ''; fz.msgs = []; fzRender(); }
+function fzMarkRead() {
+  if (!fz.chat || !fzIsOpen()) return;
+  const cid = fzCid(fz.chat), c = fz.chats[cid]; if (!c) return;
+  const last = (c.last || {}).at || 0; if (((c.rd || {})[fzU()] || 0) >= last) return;
+  fz.L.updateDoc(fzD('chats', cid), { ['rd.' + fzU()]: Date.now() }).catch(() => {});
+}
+function fzUnread() { const me = fzU(); return Object.values(fz.chats).filter((c) => { const l = c.last || {}; return l.f && l.f !== me && l.at > ((c.rd || {})[me] || 0); }).length; }
+
+/* 🎙️ voice messages (≤ 60 s) */
+function fzRecMime() { const M = window.MediaRecorder; if (!M || !M.isTypeSupported) return ''; return ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].find((t) => { try { return M.isTypeSupported(t); } catch { return false; } }) || ''; }
+async function fzRecToggle() {
+  if (fzX.rec) { fzX.rec.stop(); return; }
+  if (!window.MediaRecorder) { showToast('🎙️ ئەم وێبگەڕە پەیامی دەنگی تۆمار ناکات', 'error'); return; }
+  let st; try { st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); } catch (e) { if (typeof nrMicWhy === 'function') nrMicWhy(e); return; }
+  const mt = fzRecMime(), r = new MediaRecorder(st, Object.assign({ audioBitsPerSecond: 32000 }, mt ? { mimeType: mt } : {})), parts = [], t0 = Date.now(), fid = fz.chat;
+  fzX.rec = r; fzX.recT0 = t0;
+  r.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+  r.onstop = async () => {
+    st.getTracks().forEach((t) => t.stop()); clearTimeout(fzX.recCut); clearInterval(fzX.recTick); fzX.rec = null; fzRender();
+    const du = Math.round((Date.now() - t0) / 1000); if (du < 1) return;
+    const blob = new Blob(parts, { type: (parts[0] && parts[0].type) || mt || 'audio/mp4' });
+    const u8 = new Uint8Array(await blob.arrayBuffer());
+    if (u8.length > 900 * 1024) { showToast('🎙️ پەیامەکە زۆر گەورەیە — کورتتری بکە', 'error'); return; }
+    try { await fzSendMsg(fid, { t: 'v', au: fz.L.Bytes.fromUint8Array(u8), mt: blob.type.split(';')[0], du }); } catch (e) { showToast(fzErr(e), 'error'); }
+  };
+  r.start(1000); fzRender();
+  fzX.recTick = setInterval(() => { const el = $('fz-rec-t'); if (el) el.textContent = toKuDigits(Math.round((Date.now() - t0) / 1000)) + '″'; }, 500);
+  fzX.recCut = setTimeout(() => { try { r.stop(); } catch {} }, 60000);
+}
+function fzPlay(m, btn) {
+  try {
+    if (fzX.audio) { fzX.audio.pause(); URL.revokeObjectURL(fzX.audio.src); if (fzX.audioId === m.id) { fzX.audio = null; fzX.audioId = ''; btn.textContent = '▶️'; return; } }
+    const a = new Audio(URL.createObjectURL(new Blob([m.au.toUint8Array()], { type: m.mt || 'audio/mp4' })));
+    fzX.audio = a; fzX.audioId = m.id; btn.textContent = '⏸️';
+    a.onended = () => { btn.textContent = '▶️'; fzX.audio = null; fzX.audioId = ''; };
+    a.play().catch(() => { btn.textContent = '▶️'; showToast('🔇 ئەم دەنگە لەسەر ئەم ئامێرە لێنادرێت (جۆری فایلەکە)', 'error'); });
+  } catch (e) { console.warn('fz play', e); }
+}
+async function fzInviteRead(fid) {
+  if (!state.activeBook) { showToast('🌙 سەرەتا ئەو کتێبە بکەرەوە کە دەتانەوێت پێکەوە بیخوێننەوە', 'info'); return; }
+  const t = state.activeBook.title; closeModal('modal-fz');
+  await nrHost();
+  if (!nr.code) return;
+  await fzSendMsg(fid, { t: 'nr', x: { code: nr.code, t } });
+  showToast('🌙 بانگهێشت نێردرا — کاتێک ' + fzName(fid) + ' هات، پێکەوە دەخوێننەوە', 'success');
+}
+
+/* ---------------- 📞 voice calls (direct, through PeerJS — free) ---------------- */
+async function fzMic() {
+  try { return await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch (e) { if (typeof nrMicWhy === 'function') await nrMicWhy(e); return typeof nrSilent === 'function' ? nrSilent() : null; }
+}
+function fzAudioEl() { let a = $('fz-audio'); if (!a) { a = document.createElement('audio'); a.id = 'fz-audio'; a.autoplay = true; a.playsInline = true; a.setAttribute('playsinline', ''); document.body.appendChild(a); } return a; }
+async function fzCallStart(fid) {
+  if (fzX.call) { showToast('📞 ئێستا لە قسەکردندایت', 'info'); return; }
+  const f = fz.friends[fid]; if (!f || !fzOnline(f.u)) { showToast(`📞 ${fzName(fid)} ئێستا لە خەت نییە — پەیامێکی بۆ بنووسە`, 'info'); return; }
+  fzAudioEl().play().catch(() => {});
+  const c = fzX.call = { role: 'out', fid, st: 'dial', t0: 0 };
+  fzCallUi();
+  try {
+    c.stream = await fzMic();
+    c.peer = await fzPeer();
+    if (fzX.call !== c) { c.peer.destroy(); return; }
+    c.id = uid('r');
+    c.peer.on('call', (k) => { k.answer(c.stream || undefined); fzCallWire(c, k); });
+    await fz.L.setDoc(fzD('rings', c.id), { from: fzU(), to: fid, fn: fz.me.n, fa: fz.me.av || '🙂', pid: c.peer.id, st: 'ring', at: Date.now() });
+    c.st = 'ring'; fzCallUi();
+    fzSub('ring', fzD('rings', c.id), (s) => { const r = s.data(); if (!r || fzX.call !== c) return; if (r.st === 'no') fzCallEnd('📵 ' + fzName(fid) + ' ئێستا ناتوانێت وەڵام بداتەوە', true); else if (r.st === 'end') fzCallEnd('', true); });
+    c.miss = setTimeout(async () => { if (fzX.call === c && !c.t0) { await fz.L.updateDoc(fzD('rings', c.id), { st: 'miss' }).catch(() => {}); fzSendMsg(fid, { t: 'sys', s: '📞 بانگەوازێکی وەڵامنەدراوە' }).catch(() => {}); fzCallEnd('📵 وەڵامی نەدایەوە', true); } }, window.__FZ_RING_MS__ || 40000);
+  } catch (e) { console.warn('fz call', e); fzCallEnd('📞 پەیوەندی دروست نەبوو — دووبارە هەوڵ بدەرەوە', true); }
+}
+function fzCallWire(c, k) {
+  c.k = k;
+  k.on('stream', (st) => { const a = fzAudioEl(); a.srcObject = st; a.play().catch(() => showToast('🔊 بۆ بیستن جارێک لە شاشەکە بدە', 'info')); c.t0 = c.t0 || Date.now(); c.st = 'live'; clearTimeout(c.miss); fzRingStop(); fzCallUi(); });
+  const end = () => { if (fzX.call === c) fzCallEnd('📴 قسەکردن کۆتایی هات'); };
+  k.on('close', end); k.on('error', end);
+}
+function fzRingTick() {
+  const me = fzU(), now = Date.now();
+  if (fzX.call && fzX.call.role === 'in') {
+    const r = fz.rings[fzX.call.id];
+    if (!r || r.st === 'miss' || r.st === 'end') { fzCallEnd(r && r.st === 'miss' ? '📵 بانگەوازی ' + (r.fn || '') + ' وەڵامنەدرایەوە' : '', true); }
+    return;
+  }
+  if (fzX.call) return;
+  const r = Object.entries(fz.rings).find(([, x]) => x.to === me && x.st === 'ring' && now - (x.at || 0) < 45000);
+  if (!r) return;
+  const [id, x] = r;
+  fzX.call = { role: 'in', id, fid: x.from, st: 'incoming', pid: x.pid, fn: x.fn, fa: x.fa, t0: 0 };
+  fzRingStart(); fzCallUi();
+}
+async function fzCallAnswer() {
+  const c = fzX.call; if (!c || c.role !== 'in') return;
+  fzRingStop(); fzAudioEl().play().catch(() => {});
+  c.st = 'conn'; fzCallUi();
+  try {
+    c.stream = await fzMic();
+    c.peer = await fzPeer();
+    if (fzX.call !== c) { c.peer.destroy(); return; }
+    fzCallWire(c, c.peer.call(c.pid, c.stream || undefined));
+    await fz.L.updateDoc(fzD('rings', c.id), { st: 'ok' });
+    c.conT = setTimeout(() => { if (fzX.call === c && !c.t0) fzCallEnd('📞 دەنگەکە نەگەیشت — ئینتەرنێتەکە لاوازە', false); }, 25000);
+  } catch (e) { console.warn('fz answer', e); fzCallEnd('📞 پەیوەندی دروست نەبوو', false); }
+}
+function fzCallDecline() { const c = fzX.call; if (!c) return; fz.L.updateDoc(fzD('rings', c.id), { st: 'no' }).catch(() => {}); fzCallEnd('', true); }
+function fzCallEnd(msg, quiet) {
+  const c = fzX.call; if (!c) return; fzX.call = null;
+  clearTimeout(c.miss); clearTimeout(c.conT); fzRingStop(); fzUnsub('ring');
+  if (c.id && !quiet) fz.L.updateDoc(fzD('rings', c.id), { st: 'end' }).catch(() => {});
+  else if (c.id && c.t0) fz.L.updateDoc(fzD('rings', c.id), { st: 'end' }).catch(() => {});
+  try { c.k && c.k.close(); } catch {} try { c.peer && c.peer.destroy(); } catch {}
+  try { c.stream && c.stream.getTracks().forEach((t) => t.stop()); } catch {}
+  const a = $('fz-audio'); if (a) a.srcObject = null;
+  if (c.t0 && c.role === 'out') { const s = Math.round((Date.now() - c.t0) / 1000); fzSendMsg(c.fid, { t: 'sys', s: `📞 قسەکردن · ${toKuDigits(Math.floor(s / 60))}:${toKuDigits(String(s % 60).padStart(2, '0'))}` }).catch(() => {}); }
+  if (msg) showToast(msg, 'info');
+  fzCallUi();
+}
+function fzCallMute() { const c = fzX.call, t = c && c.stream && c.stream.getAudioTracks()[0]; if (!t) return; t.enabled = !t.enabled; c.muted = !t.enabled; fzCallUi(); }
+function fzRingStart() {
+  fzRingStop();
+  try {
+    const C = window.AudioContext || window.webkitAudioContext; const ctx = fzX.ringCtx = new C();
+    const beep = () => { [0, 0.45].forEach((d) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = d ? 660 : 880; g.gain.setValueAtTime(0.0001, ctx.currentTime + d); g.gain.exponentialRampToValueAtTime(0.18, ctx.currentTime + d + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + d + 0.38); o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + d); o.stop(ctx.currentTime + d + 0.4); }); try { navigator.vibrate && navigator.vibrate([200, 100, 200]); } catch {} };
+    beep(); fzX.ringT = setInterval(beep, 2200);
+  } catch {}
+}
+function fzRingStop() { clearInterval(fzX.ringT); fzX.ringT = 0; try { fzX.ringCtx && fzX.ringCtx.close(); } catch {} fzX.ringCtx = null; }
+function fzCallUi() {
+  let el = $('fz-call');
+  const c = fzX.call;
+  if (!c) { if (el) el.classList.remove('show'); clearInterval(fzX.callTick); return; }
+  if (!el) { document.body.insertAdjacentHTML('beforeend', '<div id="fz-call"></div>'); el = $('fz-call'); }
+  const f = fz.friends[c.fid], av = (f && f.u && f.u.av) || c.fa || '🙂', n = (f && f.u && f.u.n) || c.fn || 'هاوڕێ';
+  const txt = { dial: 'پەیوەندی دەبەسترێت...', ring: 'زەنگ لێدەدات...', incoming: 'بانگت دەکات', conn: 'پەیوەندی دەبەسترێت...', live: '' }[c.st] || '';
+  el.innerHTML = `<div class="fz-call-card ${c.st}"><div class="fz-call-av">${av}</div><b>${escapeHtml(n)}</b><small id="fz-call-t">${txt}</small>
+    <div class="fz-call-btns">${c.st === 'incoming' ? '<button class="fz-cb no" data-fzc="no">✕</button><button class="fz-cb yes" data-fzc="yes">📞</button>' : `<button class="fz-cb mute ${c.muted ? 'on' : ''}" data-fzc="mute">${c.muted ? '🔇' : '🎙️'}</button><button class="fz-cb no" data-fzc="end">📴</button>`}</div></div>`;
+  el.classList.add('show');
+  clearInterval(fzX.callTick);
+  if (c.st === 'live') fzX.callTick = setInterval(() => { const t = $('fz-call-t'); if (!t || !fzX.call || !fzX.call.t0) return; const s = Math.round((Date.now() - fzX.call.t0) / 1000); t.textContent = toKuDigits(Math.floor(s / 60)) + ':' + toKuDigits(String(s % 60).padStart(2, '0')); }, 1000);
+}
+
+/* ---------------- 📚 lending ---------------- */
+async function fzLoanAsk(fid, b, days) {
+  const L = fz.L, me = fzU();
+  if (Object.values(fz.loans).some((x) => x.b === me && x.o === fid && x.fp === b.fp && ['req', 'acc', 'box', 'act'].includes(x.st))) { showToast('📩 پێشتر داوات کردووە', 'info'); return; }
+  const id = uid('l');
+  await L.setDoc(fzD('loans', id), { o: fid, b: me, m: [fid, me], fp: b.fp, k: b.key, t: b.t, c: b.c || '', on: fzName(fid), bn: fz.me.n, st: 'req', days, at: Date.now() });
+  fzSendMsg(fid, { t: 'sys', s: `📩 داوای قەرزی «${b.t}» بۆ ${toKuDigits(days)} ڕۆژ` }).catch(() => {});
+  showToast(`📩 داواکە نێردرا بۆ ${fzName(fid)}`, 'success');
+}
+async function fzLocalBook(fp) { const all = await storage.getAllBooksWithStates(); return all.find((e) => bookFp(e.book) === fp) || null; }
+async function fzLoanAccept(id) {
+  const x = fz.loans[id]; if (!x || x.st !== 'req') return;
+  const e = await fzLocalBook(x.fp);
+  if (!e) { showToast('ئەم کتێبە ئێستا لە ئامێرەکەتدا نییە', 'error'); return; }
+  if ((e.book.kind || 'pdf') !== 'pdf') { showToast('تەنها کتێبی PDF قەرز دەدرێت', 'error'); return; }
+  const loc = fzLoc();
+  if (loc.locks[e.book.id]) { showToast('ئەم کتێبە ئێستا لای کەسێکی ترە', 'error'); return; }
+  if (state.activeBook && state.activeBook.id === e.book.id) returnToBookshelf();
+  const buf = await storage.getPdf(e.book.id), size = buf ? buf.byteLength : 0;
+  if (!size) { showToast('فایلی کتێبەکە نەدۆزرایەوە', 'error'); return; }
+  const due = Date.now() + (x.days || 14) * 864e5;
+  loc.locks[e.book.id] = { lid: id, n: x.bn, fid: x.b, due }; fzLocSave(loc);
+  await fz.L.updateDoc(fzD('loans', id), { st: 'acc', due, size, ab: Date.now() });
+  showToast(`📤 «${x.t}» دەدرێت بە ${x.bn} — تا دەیگەڕێنێتەوە لای تۆ داخراوە`, 'success');
+  renderBookshelf(); fzShelfSync();
+  fzLoanPush(id, e.book.id);
+}
+async function fzLoanDecline(id) { await fz.L.updateDoc(fzD('loans', id), { st: 'no' }); }
+function fzLoanTick() {
+  const me = fzU(), loc = fzLoc();
+  for (const x of Object.values(fz.loans)) {
+    if (x.o === me) {
+      const bid = Object.keys(loc.locks).find((k) => loc.locks[k].lid === x.id);
+      if (x.st === 'acc' && bid && !fzX.send[x.id] && (x.wt ? fzOnline((fz.friends[x.b] || {}).u) : true)) fzLoanPush(x.id, bid);
+      if (x.st === 'ret' || x.st === 'done' || x.st === 'no') { if (bid) { delete loc.locks[bid]; fzLocSave(loc); renderBookshelf(); setTimeout(fzShelfSync, 500); if (x.st === 'ret') showToast(`📗 ${x.bn} «${x.t}»ـی گەڕاندەوە — ئێستا دەتوانیت بیکەیتەوە`, 'success'); } if (x.st === 'ret') fz.L.updateDoc(fzD('loans', x.id), { st: 'done', dt: Date.now() }).catch(() => {}); }
+    } else if (x.b === me) {
+      const bid = Object.keys(loc.borrowed).find((k) => loc.borrowed[k].lid === x.id);
+      if (x.st === 'acc' && !bid && !fzX.recv[x.id] && !loc.done[x.id]) fzLoanListen(x);
+      if (x.st === 'box' && !bid && !(fzX.recv[x.id] && fzX.recv[x.id].box) && !loc.done[x.id]) fzLoanUnbox(x);
+      if (x.st === 'rec' && !loc.done[x.id]) fzLoanGone(x, bid, true);
+      if (bid && loc.borrowed[bid].due !== x.due && x.due) { loc.borrowed[bid].due = x.due; fzLocSave(loc); }
+    }
+  }
+}
+/* owner → borrower, directly */
+async function fzLoanPush(id, bid) {
+  if (fzX.send[id]) return; fzX.send[id] = { t: Date.now() };
+  try {
+    for (let i = 0; i < 40 && !(fz.loans[id] && fz.loans[id].st === 'acc'); i++) await sleep(150);   // let our own "yes" arrive first
+    const x0 = fz.loans[id]; if (!x0 || x0.st !== 'acc') return;
+    const buf = await storage.getPdf(bid); if (!buf) throw new Error('no pdf');
+    const u8 = new Uint8Array(buf);
+    let ok = false;
+    // wait (up to 25 s) for the borrower's device to open a door
+    const tries = fzOnline((fz.friends[x0.b] || {}).u) || x0.rx ? (window.__FZ_RX_WAIT__ || 50) : 0;
+    for (let i = 0; i < tries && !ok; i++) {
+      const x = fz.loans[id]; if (!x || x.st !== 'acc') break;
+      if (x.rx && !(fzX.send[id].tried || {})[x.rx]) { (fzX.send[id].tried = fzX.send[id].tried || {})[x.rx] = 1; ok = await fzP2PSend(x, u8).catch((e) => { console.warn('fz p2p', e); return false; }); }
+      if (!ok) await sleep(500);
+    }
+    if (ok) return;
+    const x = fz.loans[id]; if (!x || x.st !== 'acc') return;
+    if (u8.length <= FZ_BOX_MAX) await fzBoxUp(x, u8);
+    else { await fz.L.updateDoc(fzD('loans', id), { wt: 1 }).catch(() => {}); showToast(`📤 «${x.t}» گەورەیە — کاتێک تۆ و ${x.bn} پێکەوە لە خەت بوون خۆکارانە دەنێردرێت`, 'info'); }
+  } catch (e) { console.warn('fz push', e); }
+  finally { setTimeout(() => { delete fzX.send[id]; }, 30000); }
+}
+async function fzP2PSend(x, u8) {
+  const p = await fzPeer();
+  try {
+    const conn = p.connect(x.rx, { reliable: true });
+    await new Promise((ok, no) => { const t = setTimeout(() => no(new Error('open timeout')), 15000); conn.on('open', () => { clearTimeout(t); ok(); }); conn.on('error', (e) => { clearTimeout(t); no(e); }); });
+    const done = new Promise((ok) => { conn.on('data', (d) => { if (d && d.t === 'ok') ok(true); }); conn.on('close', () => ok(false)); setTimeout(() => ok(false), 90000 + u8.length / 20000); });
+    conn.send({ t: 'h', lid: x.id, size: u8.length });
+    const N = 64 * 1024;
+    for (let i = 0, k = 0; i < u8.length; i += N, k++) {
+      conn.send({ t: 'c', i: k, d: u8.slice(i, i + N).buffer });
+      const dc = conn.dataChannel; while (dc && dc.bufferedAmount > 4 * 1024 * 1024) await sleep(30);
+      if (k % 16 === 0) { await sleep(0); fzProg(x.id, i / u8.length, 'up'); }
+    }
+    conn.send({ t: 'e' });
+    const ok = await done; fzProg(x.id, ok ? 1 : 0, 'up');
+    if (ok) showToast(`📤 «${x.t}» گەیشتە لای ${x.bn}`, 'success');
+    return ok;
+  } finally { setTimeout(() => { try { p.destroy(); } catch {} }, 1500); }
+}
+/* borrower: open a door and wait for the book */
+async function fzLoanListen(x) {
+  const R = fzX.recv[x.id] = { parts: [], got: 0 };
+  try {
+    const p = R.peer = await fzPeer();
+    p.on('connection', (c) => {
+      c.on('data', async (d) => {
+        if (!d || typeof d !== 'object') return;
+        if (d.t === 'h') { R.size = d.size; R.parts = []; R.got = 0; }
+        else if (d.t === 'c') { R.parts[d.i] = d.d; R.got += d.d.byteLength || 0; if (d.i % 16 === 0) fzProg(x.id, R.got / Math.max(1, R.size), 'down'); }
+        else if (d.t === 'e') {
+          const buf = new Uint8Array(R.size); let o = 0;
+          for (const part of R.parts) { const u = new Uint8Array(part instanceof ArrayBuffer ? part : part.buffer || part); buf.set(u, o); o += u.length; }
+          if (o !== R.size) { console.warn('fz size', o, R.size); return; }
+          const ok = await fzLoanImport(x, buf.buffer);
+          if (ok) { try { c.send({ t: 'ok' }); } catch {} setTimeout(() => { try { p.destroy(); } catch {} }, 2000); }
+        }
+      });
+    });
+    await fz.L.updateDoc(fzD('loans', x.id), { rx: p.id });
+    setTimeout(() => { const r = fzX.recv[x.id]; if (r === R && !r.done) { try { p.destroy(); } catch {} delete fzX.recv[x.id]; } }, 120000);
+  } catch (e) { console.warn('fz listen', e); delete fzX.recv[x.id]; }
+}
+async function fzBoxUp(x, u8) {
+  const n = Math.ceil(u8.length / FZ_BOX_CHUNK);
+  showToast(`📮 ${x.bn} لە خەت نییە — «${x.t}» لە سندوقی پۆستدا دادەنرێت و هەر کاتێک هات وەریدەگرێت`, 'info');
+  for (let i = 0; i < n; i++) {
+    await fz.L.setDoc(fzD('loans', x.id, 'c', String(i).padStart(4, '0')), { d: fz.L.Bytes.fromUint8Array(u8.subarray(i * FZ_BOX_CHUNK, (i + 1) * FZ_BOX_CHUNK)) });
+    fzProg(x.id, (i + 1) / n, 'up');
+  }
+  await fz.L.updateDoc(fzD('loans', x.id), { st: 'box', n });
+}
+async function fzLoanUnbox(x) {
+  const R = fzX.recv[x.id] = fzX.recv[x.id] || {}; R.box = 1; try { R.peer && R.peer.destroy(); } catch {}
+  try {
+    const parts = []; let size = 0;
+    for (let i = 0; i < x.n; i++) { const s = await fz.L.getDoc(fzD('loans', x.id, 'c', String(i).padStart(4, '0'))); if (!s.exists()) throw new Error('missing part ' + i); const u = s.data().d.toUint8Array(); parts.push(u); size += u.length; fzProg(x.id, (i + 1) / x.n, 'down'); }
+    const buf = new Uint8Array(size); let o = 0; parts.forEach((u) => { buf.set(u, o); o += u.length; });
+    if (await fzLoanImport(x, buf.buffer)) for (let i = 0; i < x.n; i++) fz.L.deleteDoc(fzD('loans', x.id, 'c', String(i).padStart(4, '0'))).catch(() => {});
+  } catch (e) { console.warn('fz unbox', e); R.box = 0; delete fzX.recv[x.id]; }
+}
+async function fzLoanImport(x, ab) {
+  const R = fzX.recv[x.id] || (fzX.recv[x.id] = {}); if (R.done) return true; R.done = 1;
+  const loc0 = fzLoc(); if (Object.values(loc0.borrowed).some((b) => b.lid === x.id)) return true;
+  const id = await handlePDFUpload(ab, String(x.t || 'book').replace(/[\\/:*?"<>|]/g, ' ') + '.pdf', { open: false });
+  if (!id) { R.done = 0; return false; }
+  const loc = fzLoc(); loc.borrowed[id] = { lid: x.id, o: x.o, on: x.on, due: x.due || 0, t: x.t }; fzLocSave(loc);
+  if (x.prog) { try { const { state: bs } = await storage.getBookById(id); if (bs) { bs.currentPage = x.prog; await storage.saveBookState(bs); } } catch {} }
+  await fz.L.updateDoc(fzD('loans', x.id), { st: 'act', got: Date.now() }).catch(() => {});
+  showToast(`📥 «${x.t}» لە ${x.on}ـەوە گەیشت — لە ڕەفەکەتدایە`, 'success');
+  renderBookshelf();
+  return true;
+}
+async function fzLoanGone(x, bid, recalled) {
+  const loc = fzLoc(); loc.done[x.id] = 1;
+  if (bid) {
+    if (state.activeBook && state.activeBook.id === bid) returnToBookshelf();
+    try { await storage.purgeBook(bid); } catch (e) { console.warn('fz purge', e); }
+    delete loc.borrowed[bid];
+  }
+  fzLocSave(loc);
+  if (recalled) { await fz.L.updateDoc(fzD('loans', x.id), { st: 'done', dt: Date.now() }).catch(() => {}); showToast(`📕 ${x.on} «${x.t}»ـی وەرگرتەوە`, 'info'); }
+  renderBookshelf();
+}
+async function fzLoanReturn(id) {
+  const x = fz.loans[id]; if (!x) return;
+  const loc = fzLoc(), bid = Object.keys(loc.borrowed).find((k) => loc.borrowed[k].lid === id);
+  if (!(await confirmDialog({ title: '↩️ گەڕاندنەوەی کتێب', message: `«${x.t}» دەگەڕێتەوە بۆ ${x.on} و لەسەر ئەم ئامێرە دەسڕێتەوە. شوێنی خوێندنەوەکەت بیر دەمێنێت ئەگەر جارێکی تر قەرزت کرد.`, okText: 'گەڕاندنەوە' }))) return;
+  let prog = 0; try { if (bid) { const { state: bs } = await storage.getBookById(bid); prog = (bs && bs.currentPage) || 0; } } catch {}
+  await fz.L.updateDoc(fzD('loans', id), { st: 'ret', rt: Date.now(), prog });
+  await fzLoanGone(x, bid, false);
+  fzSendMsg(x.o, { t: 'sys', s: `↩️ «${x.t}» گەڕایەوە — سوپاس ❤️` }).catch(() => {});
+  showToast('↩️ گەڕایەوە بۆ ' + x.on, 'success');
+}
+async function fzLoanRecall(id) {
+  const x = fz.loans[id]; if (!x) return;
+  if (!(await confirmDialog({ title: '📕 وەرگرتنەوەی کتێب', message: `«${x.t}» لە ئامێرەکەی ${x.bn} دەسڕێتەوە (کاتێک ئەپەکەی کردەوە) و دووبارە لای تۆ دەکرێتەوە.`, okText: 'وەرگرتنەوە' }))) return;
+  await fz.L.updateDoc(fzD('loans', id), { st: 'rec', rcAt: Date.now() });
+  const loc = fzLoc(), bid = Object.keys(loc.locks).find((k) => loc.locks[k].lid === id);
+  if (bid) { delete loc.locks[bid]; fzLocSave(loc); }
+  renderBookshelf(); fzShelfSync();
+  fzSendMsg(x.b, { t: 'sys', s: `📕 «${x.t}» وەرگیرایەوە` }).catch(() => {});
+}
+async function fzLoanCancel(id) { await fz.L.deleteDoc(fzD('loans', id)).catch((e) => showToast(fzErr(e), 'error')); }
+function fzProg(id, f, dir) { fzX.prog = fzX.prog || {}; fzX.prog[id] = { f, dir }; const el = document.querySelector(`[data-fzprog="${id}"]`); if (el) el.style.width = Math.round(f * 100) + '%'; }
+function fzDaysLeft(due) { return Math.ceil((due - Date.now()) / 864e5); }
+
+/* ---------------- ⚔️ book race ---------------- */
+async function fzRaceStart(fid, b) {
+  const e = await fzLocalBook(b.fp);
+  if (!e) { showToast('بۆ پێشبڕکێ، هەمان کتێب دەبێت لای تۆش هەبێت', 'info'); return; }
+  const id = [fzU(), fid].sort().join('_') + '_' + fzKey(b.fp).slice(0, 60);
+  if (fz.races[id] && !fz.races[id].win) { showToast('⚔️ پێشبڕکێکە پێشتر دەستی پێکردووە', 'info'); return; }
+  await fz.L.setDoc(fzD('races', id), { m: [fzU(), fid].sort(), fp: b.fp, t: b.t, at: Date.now(), p: { [fzU()]: progressPct(e.state, e.book.totalPages) }, win: null });
+  fzSendMsg(fid, { t: 'race', s: b.t }).catch(() => {});
+  showToast(`⚔️ پێشبڕکێ لەگەڵ ${fzName(fid)}: کێ یەکەم «${b.t}» تەواو دەکات؟`, 'success');
+}
+function fzRaceTick() {
+  if (!fz.user || !state.activeBook) return;
+  const fp = activeBookFp(), me = fzU();
+  const rs = Object.values(fz.races).filter((r) => r.fp === fp && !r.win); if (!rs.length) return;
+  if (Date.now() - fzX.raceT < (window.__FZ_RACE_MS__ || 20000)) return; fzX.raceT = Date.now();
+  const pct = progressPct(state.bookState, state.activeBook.totalPages), P = fzPts(), got = Object.keys(P.cr[state.activeBook.id] || {}).length;
+  rs.forEach((r) => {
+    const patch = { ['p.' + me]: pct };
+    if (pct >= 99 && got >= state.activeBook.totalPages * 0.5) { patch.win = me; patch.wt = Date.now(); fzEvent('race', r.t).catch(() => {}); }
+    if ((r.p || {})[me] !== pct || patch.win) fz.L.updateDoc(fzD('races', r.id), patch).catch(() => {});
+  });
+}
+
+/* ---------------- 🔒 lent books stay closed; borrowed ones show their owner ---------------- */
+function fzShelfMarks() {
+  const loc = fzLoc();
+  const mark = (id, html, cls) => document.querySelectorAll(`[data-open="${id}"]`).forEach((el) => {
+    if (el.tagName === 'BUTTON' && !el.classList.contains('shelf-book-card')) return;
+    el.classList.add(cls); if (el.querySelector('.fz-rib')) return;
+    const host = el.querySelector('.book-spine-effect') || el; host.insertAdjacentHTML('beforeend', `<div class="fz-rib">${html}</div>`);
+  });
+  for (const [id, x] of Object.entries(loc.locks)) mark(id, `📤 لای ${escapeHtml(x.n || '')}ـە`, 'fz-locked');
+  for (const [id, x] of Object.entries(loc.borrowed)) { const d = x.due ? fzDaysLeft(x.due) : 0; mark(id, `📥 هی ${escapeHtml(x.on || '')}${x.due ? ' · ' + (d > 0 ? toKuDigits(d) + ' ڕۆژ' : '⏰ کاتی ڕۆیشت') : ''}`, 'fz-borrowed'); }
+}
+function initPart23b() {
+  const pOpen = openBookInReader; openBookInReader = async function (id) {
+    const lk = fzLoc().locks[id];
+    if (lk) { showToast(`📤 ئەم کتێبە ئێستا لای ${lk.n}ـە — کاتێک گەڕاندیەوە دەتوانیت بیکەیتەوە (یان لە 👥 ← قەرز وەریبگرەوە)`, 'info'); return; }
+    return pOpen.apply(this, arguments);
+  };
+  const pRB = renderBookshelf; renderBookshelf = async function () { const r = await pRB.apply(this, arguments); try { fzShelfMarks(); } catch (e) { console.warn('fz marks', e); } if (fz.user) { clearTimeout(fz.shelfT); fz.shelfT = setTimeout(fzShelfSync, 20000); } fzBadge(); return r; };
+  // a borrowed book that is overdue: a gentle reminder once a day
+  setTimeout(() => { const loc = fzLoc(), k = 'fz_due_' + todayKey(); if (localStorage.getItem(k)) return; const late = Object.values(loc.borrowed).filter((x) => x.due && fzDaysLeft(x.due) <= 1); if (late.length) { showToast(`⏰ کاتی گەڕاندنەوەی «${late[0].t}» بۆ ${late[0].on} هات`, 'info'); try { localStorage.setItem(k, '1'); } catch {} } }, 9000);
+}
+
+/* =====================================================================
+   PART 23c — 👥 the Friends room (UI): setup guide · sign in · friend ID
+   + QR · friends & online dots · leaderboard podium · chat · lending ·
+   feed · settings. One modal, re-drawn on changes (inputs keep their text).
+   ===================================================================== */
+const FZ_RULES = `rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signed() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isFriend(u) { return exists(/databases/$(db)/documents/users/$(u)/friends/$(request.auth.uid)); }
+    function pair(id) { return id.split('_'); }
+    function inPair(id) { return signed() && (pair(id)[0] == me() || pair(id)[1] == me()); }
+    function other(id) { return pair(id)[0] == me() ? pair(id)[1] : pair(id)[0]; }
+
+    match /handles/{h} {
+      allow get: if signed();
+      allow create: if signed() && request.resource.data.uid == me() && h.matches('^[a-z0-9_.]{3,20}$');
+      allow update: if signed() && resource.data.uid == me() && request.resource.data.uid == me();
+      allow delete: if signed() && resource.data.uid == me();
+    }
+    match /users/{u} {
+      allow get: if signed() && (u == me() || isFriend(u));
+      allow create, update, delete: if signed() && u == me();
+      match /friends/{f} {
+        allow read: if signed() && (u == me() || f == me());
+        allow create: if signed() && ((u == me() && exists(/databases/$(db)/documents/requests/$(f + '_' + u))) || (f == me() && exists(/databases/$(db)/documents/requests/$(u + '_' + f))));
+        allow delete: if signed() && (u == me() || f == me());
+      }
+      match /shelf/{b} {
+        allow read: if signed() && (u == me() || isFriend(u));
+        allow write: if signed() && u == me();
+      }
+      match /ev/{e} {
+        allow read: if signed() && (u == me() || isFriend(u));
+        allow create, delete: if signed() && u == me();
+        allow update: if signed() && (u == me() || (isFriend(u) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['r'])));
+      }
+    }
+    match /requests/{id} {
+      allow get: if inPair(id);
+      allow list: if signed() && resource.data.to == me();
+      allow list: if signed() && resource.data.from == me();
+      allow create: if signed() && request.resource.data.from == me() && id == me() + '_' + request.resource.data.to && request.resource.data.to != me();
+      allow delete: if inPair(id);
+    }
+    match /chats/{cid} {
+      allow get: if inPair(cid);
+      allow list: if signed() && me() in resource.data.m;
+      allow create: if inPair(cid) && request.resource.data.m.hasAll([pair(cid)[0], pair(cid)[1]]) && request.resource.data.m.size() == 2 && isFriend(other(cid));
+      allow update: if inPair(cid) && request.resource.data.m == resource.data.m;
+      match /msgs/{mid} {
+        allow read: if inPair(cid);
+        allow create: if inPair(cid) && request.resource.data.f == me() && isFriend(other(cid));
+        allow update: if inPair(cid);
+        allow delete: if inPair(cid) && resource.data.f == me();
+      }
+    }
+    match /rings/{rid} {
+      allow read: if signed() && resource.data.from == me();
+      allow read: if signed() && resource.data.to == me();
+      allow create: if signed() && request.resource.data.from == me() && isFriend(request.resource.data.to);
+      allow update: if signed() && (resource.data.from == me() || resource.data.to == me()) && request.resource.data.from == resource.data.from && request.resource.data.to == resource.data.to;
+      allow delete: if signed() && (resource.data.from == me() || resource.data.to == me());
+    }
+    match /loans/{lid} {
+      allow read: if signed() && me() in resource.data.m;
+      allow create: if signed() && request.resource.data.b == me() && request.resource.data.m == [request.resource.data.o, me()] && request.resource.data.st == 'req' && isFriend(request.resource.data.o);
+      allow update: if signed() && me() in resource.data.m && request.resource.data.o == resource.data.o && request.resource.data.b == resource.data.b && request.resource.data.m == resource.data.m;
+      allow delete: if signed() && me() in resource.data.m;
+      match /c/{n} {
+        allow read, delete: if signed() && me() in get(/databases/$(db)/documents/loans/$(lid)).data.m;
+        allow create: if signed() && get(/databases/$(db)/documents/loans/$(lid)).data.o == me();
+      }
+    }
+    match /races/{rid} {
+      allow read: if signed() && me() in resource.data.m;
+      allow create: if signed() && me() in request.resource.data.m && request.resource.data.m.size() == 2 && isFriend(request.resource.data.m[0] == me() ? request.resource.data.m[1] : request.resource.data.m[0]);
+      allow update: if signed() && me() in resource.data.m && request.resource.data.m == resource.data.m;
+      allow delete: if signed() && me() in resource.data.m;
+    }
+  }
+}`;
+const FZ_TABS = [['friends', '👥', 'هاوڕێکان'], ['lb', '🏆', 'ڕیزبەندی'], ['chat', '💬', 'چات'], ['loans', '📚', 'قەرز'], ['feed', '📰', 'هەواڵ'], ['me', '⚙️', 'خۆم']];
+const fzUI = { found: null, lib: {}, pick: null, feed: null, feedAt: 0, myFps: null, setupOpen: 0, authMode: 'new', rafT: 0, recPick: 0 };
+function fzBadge() {
+  const n = Object.keys(fz.reqIn).length + fzUnread() + Object.values(fz.loans).filter((x) => x.o === fzU() && x.st === 'req').length;
+  const b = $('fz-badge'); if (b) { b.textContent = n ? toKuDigits(n) : ''; b.classList.toggle('hidden', !n); }
+  const t = document.querySelector('#smart-fz .fz-tb'); if (t) { t.textContent = n ? toKuDigits(n) : ''; t.style.display = n ? '' : 'none'; }
+}
+function openFz(tab) {
+  closeAllPanels(); openModal('modal-fz');
+  if (tab) fz.tab = tab;
+  if (fzCfg() && !fz.loading) fzStart().catch(() => {});
+  fzRender(true);
+}
+function fzRender(now) {
+  fzBadge();
+  if (!fzIsOpen()) return;
+  if (now) { cancelAnimationFrame(fzUI.rafT); fzUI.rafT = 0; fzPaint(); return; }
+  if (fzUI.rafT) return;
+  fzUI.rafT = requestAnimationFrame(() => { fzUI.rafT = 0; fzPaint(); });
+}
+function fzPaint() {
+  const box = $('fz-body'); if (!box) return;
+  const keep = {}; box.querySelectorAll('input[id],textarea[id],select[id]').forEach((el) => { keep[el.id] = el.value; });
+  const ae = document.activeElement, fid = ae && box.contains(ae) ? ae.id : '', sel = fid && ae.selectionStart != null ? [ae.selectionStart, ae.selectionEnd] : null;
+  const th = $('fz-thread'), atBottom = th ? th.scrollHeight - th.scrollTop - th.clientHeight < 60 : true, thTop = th ? th.scrollTop : 0;
+  let html;
+  try { html = fzView(); } catch (e) { console.error('fz view', e); html = `<p class="fz-empty">⚠️ ${escapeHtml(String(e.message || e))}</p>`; }
+  if (html === fzUI.lastHtml && box.childElementCount) return;   // nothing changed → don't touch the DOM (taps stay safe)
+  fzUI.lastHtml = html;
+  box.innerHTML = html;
+  for (const [id, v] of Object.entries(keep)) { const el = $(id); if (el && el.type !== 'file' && el.type !== 'checkbox' && !el.dataset.fzFresh) el.value = v; }
+  if (fid) { const el = $(fid); if (el) { el.focus({ preventScroll: true }); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch {} } }
+  const th2 = $('fz-thread'); if (th2) th2.scrollTop = atBottom ? th2.scrollHeight : thTop;
+}
+function fzAv(u, big) { return `<span class="fz-av ${big ? 'big' : ''}">${(u && u.av) || '🙂'}</span>`; }
+function fzView() {
+  const cfg = fzCfg();
+  if (!cfg || fzUI.setupOpen) return fzSetupView(cfg);
+  if (fz.err && !fz.auth) return `<div class="fz-center"><p>${escapeHtml(fz.err)}</p><button class="rb primary" data-fz="retry">🔄 دووبارە هەوڵ بدەرەوە</button> <button class="rb" data-fz="setup">⚙️ ڕێکخستنی Firebase</button></div>`;
+  if (!fz.auth) return '<div class="fz-center"><div class="fz-spin"></div><p>پەیوەندی دەبەسترێت...</p></div>';
+  if (!fz.user) return fzAuthView();
+  if (!fz.meLoaded) return '<div class="fz-center"><div class="fz-spin"></div><p>ئەکاونتەکەت دەکرێتەوە...</p></div>';
+  if (!fz.me || !fz.me.h || fzUI.editProfile) return fzProfileView();
+  const unread = fzUnread(), lreq = Object.values(fz.loans).filter((x) => x.o === fzU() && x.st === 'req').length, rq = Object.keys(fz.reqIn).length;
+  const badge = { friends: rq, chat: unread, loans: lreq };
+  return `<div class="fz-top">${fzAv(fz.me, 1)}<div class="min-w-0 flex-1"><b>${escapeHtml(fz.me.n)}</b><small>@${escapeHtml(fz.me.h)} · ${fzStatus(Object.assign({}, fz.me, { on: !document.hidden, seen: Date.now() }))}</small></div><div class="fz-pts"><b>${toKuDigits(fzStats().ap)}</b><small>خاڵ</small></div></div>
+  <div class="fz-tabs">${FZ_TABS.map(([k, ic, t]) => `<button data-fz="tab:${k}" class="${fz.tab === k ? 'on' : ''}">${ic}<span>${t}</span>${badge[k] ? `<i>${toKuDigits(badge[k])}</i>` : ''}</button>`).join('')}</div>
+  <div class="fz-pane">${({ friends: fzFriendsView, lb: fzLbView, chat: fzChatView, loans: fzLoansView, feed: fzFeedView, me: fzMeView })[fz.tab]()}</div>`;
+}
+
+/* ---------- setup guide (one time, ~5 minutes) ---------- */
+function fzSetupView(cfg) {
+  return `<div class="fz-setup">
+  <p class="fz-lead">👥 بۆ ئەوەی تۆ و هاوڕێکانت یەکتر ببینن، پێویستمان بە «سێرڤەرێکی بەخۆڕایی»ی خۆتە لە Google Firebase. <b>تەنها یەک جار</b>، نزیکەی ٥ خولەک. کارتی بانکی ناوێت.</p>
+  <p class="fz-note">💡 ئەگەر هاوڕێکەت پێشتر دروستی کردووە، تەنها <b>لینکی ڕێکخستن</b>ـەکەی لێ وەربگرە و بیکەرەوە — پێویست بەم هەنگاوانە ناکات.</p>
+  <ol class="fz-steps">
+   <li><b>پڕۆژە دروست بکە:</b> بڕۆ بۆ <a href="https://console.firebase.google.com" target="_blank" rel="noopener">console.firebase.google.com</a> ← بە ئەکاونتی Google ـت بچۆ ژوورەوە ← <i>Create a project</i> ← ناوێک (بۆ نموونە kteb) ← Google Analytics پێویست نییە (بیکوژێنەوە) ← <i>Create</i>.</li>
+   <li><b>چوونەژوورەوە هەڵبکە:</b> لە لای چەپ <i>Build ← Authentication</i> ← <i>Get started</i> ← <i>Email/Password</i> ← یەکەمیان <i>Enable</i> بکە ← <i>Save</i>.</li>
+   <li><b>داتابەیس دروست بکە:</b> <i>Build ← Firestore Database</i> ← <i>Create database</i> ← شوێن: <i>eur3 (Europe)</i> ← <i>Start in production mode</i> ← <i>Create</i>.</li>
+   <li><b>یاساکانی پاراستن دابنێ:</b> لە Firestore ← تابی <i>Rules</i> ← هەموو نووسینەکەی ئەوێ بسڕەوە و ئەمەی خوارەوە دابنێ ← <i>Publish</i>. ئەمە وا دەکات هیچ کەسێک نەتوانێت داتای کەسێکی تر ببینێت یان بیگۆڕێت.
+     <div class="flex gap-2 my-2"><button class="rb primary !py-1" data-fz="copyrules">📋 کۆپیکردنی یاساکان</button><button class="rb !py-1" data-fz="showrules">👁️ پیشاندان</button></div>
+     <textarea id="fz-rules" class="field fz-rules ${fzUI.showRules ? '' : 'hidden'}" readonly>${escapeHtml(FZ_RULES)}</textarea></li>
+   <li><b>ئەپی وێب زیاد بکە:</b> ⚙️ <i>Project settings</i> ← لە خوارەوە <i>Your apps</i> ← نیشانەی <i>&lt;/&gt;</i> (Web) ← ناوێک ← <i>Register app</i> ← ئەو بەشەی کە بە <code>const firebaseConfig = {</code> دەست پێدەکات کۆپی بکە و لێرە دایبنێ:</li>
+  </ol>
+  <textarea id="fz-cfg" class="field fz-cfgbox" placeholder="const firebaseConfig = {&#10;  apiKey: &quot;AIza...&quot;,&#10;  authDomain: &quot;...&quot;,&#10;  projectId: &quot;...&quot;,&#10;  ...&#10;};"></textarea>
+  <div class="flex gap-2 justify-center flex-wrap"><button class="rb primary" data-fz="savecfg">✅ پاشەکەوت و دەستپێکردن</button>${cfg ? '<button class="rb" data-fz="setupclose">↩️ گەڕانەوە</button>' : ''}</div>
+  <p class="fz-small">🔐 ئەم ڕێکخستنە نهێنی نییە (Google خۆی دەڵێت دەتوانرێت ببینرێت)؛ پاراستنی ڕاستەقینە یاساکانی هەنگاوی ٤ ـن. خۆڕاییەکە: ١ GB بۆ نووسین (بەقەد ملیۆنەها پەیام)، کتێبەکان هەرگیز ناچنە ئەوێ — ڕاستەوخۆ لە ئامێرەوە بۆ ئامێر دەڕۆن، بێ سنوور.</p></div>`;
+}
+/* ---------- sign in ---------- */
+function fzAuthView() {
+  const nw = fzUI.authMode === 'new';
+  return `<div class="fz-auth"><p class="fz-lead">${nw ? '✨ ئەکاونتێکی نوێ دروست بکە — یەک جار، بۆ هەمیشە. لەسەر هەر ئامێرێک بچیتە ژوورەوە خاڵ و هاوڕێکانت دەگەڕێنەوە.' : '👋 بەخێربێیتەوە! بچۆ ژوورەوە.'}</p>
+  <div class="fz-seg"><button data-fz="am:new" class="${nw ? 'on' : ''}">ئەکاونتی نوێ</button><button data-fz="am:in" class="${nw ? '' : 'on'}">چوونەژوورەوە</button></div>
+  <input id="fz-em" class="field" type="email" inputmode="email" autocomplete="email" dir="ltr" placeholder="ئیمەیڵ">
+  <div class="relative"><input id="fz-pw" class="field" type="${fzUI.showPw ? 'text' : 'password'}" autocomplete="${nw ? 'new-password' : 'current-password'}" dir="ltr" placeholder="وشەی نهێنی (لانی کەم ٦ پیت)"><button class="fz-eye" data-fz="eye">${fzUI.showPw ? '🙈' : '👁️'}</button></div>
+  <button class="rb primary w-full" data-fz="auth">${nw ? '✨ دروستکردن' : '🔑 چوونەژوورەوە'}</button>
+  ${nw ? '' : '<button class="fz-link" data-fz="reset">وشەی نهێنیم لەبیر چووە</button>'}
+  <p class="fz-small">🔒 وشەی نهێنییەکەت ڕاستەوخۆ دەچێتە لای Google — نە لەم ئەپەدا هەڵدەگیرێت و نە کەس دەیبینێت. ئیمەیڵەکەت بۆ هاوڕێکانت دیار نییە.</p></div>`;
+}
+/* ---------- profile ---------- */
+function fzProfileView() {
+  const m = fz.me || {}, av = fzUI.av || m.av || FZ_AV[0];
+  return `<div class="fz-auth"><p class="fz-lead">${m.h ? '✏️ گۆڕینی پرۆفایل' : '🎉 نزیکەی تەواو! ناو و ئایدییەک هەڵبژێرە — هاوڕێکانت بەم ئایدییە دەتدۆزنەوە.'}</p>
+  <div class="fz-avs">${FZ_AV.map((a) => `<button data-fz="av:${a}" class="${a === av ? 'on' : ''}">${a}</button>`).join('')}</div>
+  <label class="fz-lbl">ناوت (هاوڕێکانت دەیبینن)</label><input id="fz-nm" class="field" maxlength="30" placeholder="بۆ نموونە: مالیک" value="${escapeHtml(m.n || settings.readerName || '')}">
+  <label class="fz-lbl">ئایدی (پیتی ئینگلیزی بچووک و ژمارە)</label><div class="fz-hwrap"><span>@</span><input id="fz-hd" class="field" dir="ltr" maxlength="20" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="malek" value="${escapeHtml(m.h || '')}"></div>
+  <button class="rb primary w-full" data-fz="saveprof">✅ پاشەکەوت</button>${m.h ? '<button class="rb w-full" data-fz="noedit">↩️ پاشگەزبوونەوە</button>' : ''}</div>`;
+}
+/* ---------- 👥 friends ---------- */
+function fzShareLink() { return location.origin + location.pathname + '#fzadd=' + encodeURIComponent(fz.me.h); }
+function fzFriendsView() {
+  if (fz.sub.startsWith('lib:')) return fzLibView(fz.sub.slice(4));
+  const me = fzU(), F = Object.values(fz.friends).sort((a, b) => (fzOnline(b.u) - fzOnline(a.u)) || (((b.u && b.u.seen) || 0) - ((a.u && a.u.seen) || 0)));
+  const r = fzUI.found;
+  let res = '';
+  if (r) {
+    if (r.none) res = `<div class="fz-card fz-found"><p>🔎 کەس بە ئایدی <b dir="ltr">@${escapeHtml(r.h)}</b> نەدۆزرایەوە — دڵنیابە لە نووسینەکەی</p></div>`;
+    else {
+      const st = r.uid === me ? '<span class="fz-tag">ئەمە خۆتیت 🙂</span>' : fz.friends[r.uid] ? '<span class="fz-tag ok">🤝 هاوڕێن</span>' : fz.reqOut[me + '_' + r.uid] ? '<span class="fz-tag">📨 داوا نێردرا</span>' : fz.reqIn[r.uid + '_' + me] ? `<button class="rb primary !py-1" data-fz="acc:${r.uid}_${me}">✓ قبووڵکردنی داواکەی</button>` : '<button class="rb primary !py-1" data-fz="add">➕ ناردنی داوای هاوڕێیەتی</button>';
+      res = `<div class="fz-card fz-found">${fzAv(r)}<div class="flex-1 min-w-0"><b>${escapeHtml(r.n)}</b><small dir="ltr">@${escapeHtml(r.h)}</small></div>${st}</div>`;
+    }
+  }
+  const ins = Object.entries(fz.reqIn), outs = Object.entries(fz.reqOut);
+  return `<div class="fz-idcard"><div><small>ئایدییەکەت — بیدە بە هاوڕێکانت</small><b dir="ltr">@${escapeHtml(fz.me.h)}</b></div><button class="rb !py-1" data-fz="copyid">📋</button><button class="rb !py-1" data-fz="qr">🔳 QR</button>${navigator.share ? '<button class="rb !py-1" data-fz="share">📤</button>' : ''}</div>
+  ${fzUI.qr ? `<div class="fz-qr">${qrSvg(fzShareLink(), 5)}<small>هاوڕێکەت بە کامێرای iPad/مۆبایلەکەی سکانی بکات</small></div>` : ''}
+  <div class="fz-search"><input id="fz-q" class="field" dir="ltr" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="🔎 ئایدی هاوڕێکەت"><button class="rb primary" data-fz="find">گەڕان</button></div>
+  ${res}
+  ${ins.length ? `<h4 class="fz-h">👋 داوای هاوڕێیەتی (${toKuDigits(ins.length)})</h4>` + ins.map(([id, x]) => `<div class="fz-card">${fzAv({ av: x.fa })}<div class="flex-1 min-w-0"><b>${escapeHtml(x.fn)}</b><small dir="ltr">@${escapeHtml(x.fh || '')}</small></div><button class="rb primary !py-1" data-fz="acc:${id}">✓ قبووڵ</button><button class="rb !py-1" data-fz="dec:${id}">✕</button></div>`).join('') : ''}
+  ${outs.length ? `<h4 class="fz-h">📨 چاوەڕێی وەڵام</h4>` + outs.map(([id, x]) => `<div class="fz-card dim">${fzAv({ av: x.ta })}<div class="flex-1 min-w-0"><b>${escapeHtml(x.tn || '')}</b><small>هێشتا قبووڵی نەکردووە</small></div><button class="rb !py-1" data-fz="dec:${id}">پاشگەزبوونەوە</button></div>`).join('') : ''}
+  <h4 class="fz-h">🤝 هاوڕێکانم (${toKuDigits(F.length)})</h4>
+  ${F.length ? F.map((f) => { const u = f.u || {}; const cur = u.cur && Date.now() - (u.cur.at || 0) < 7 * 864e5 ? `📖 ${escapeHtml(u.cur.t)} · ${toKuDigits(u.cur.p || 0)}٪` : ''; return `<div class="fz-card fz-friend"><div class="fz-avw">${fzAv(u)}${fzDot(u)}</div><div class="flex-1 min-w-0"><b>${escapeHtml(u.n || '...')}</b><small>${fzStatus(u)}${cur ? ' · ' + cur : ''}</small></div><button class="fz-ib" data-fz="lib:${f.id}" title="کتێبخانەکەی">📚</button><button class="fz-ib" data-fz="chat:${f.id}" title="چات">💬</button><button class="fz-ib ${fzOnline(u) ? '' : 'off'}" data-fz="call:${f.id}" title="قسەکردن">📞</button></div>`; }).join('') : '<p class="fz-empty">هێشتا هاوڕێت نییە — ئایدی هاوڕێکەت لە سەرەوە بگەڕێ، یان ئایدی خۆتی بدەرێ 🙂</p>'}`;
+}
+function fzLibView(fid) {
+  const f = fz.friends[fid], u = (f && f.u) || {}, L = fzUI.lib[fid];
+  if (!L || Date.now() - L.at > 60000) { if (!L || !L.loading) { fzUI.lib[fid] = Object.assign(L || {}, { loading: 1 }); fzFriendShelf(fid).then((list) => { fzUI.lib[fid] = { at: Date.now(), list }; fzRender(); }).catch((e) => { fzUI.lib[fid] = { at: Date.now(), list: [], err: fzErr(e) }; fzRender(); }); } }
+  if (!fzUI.myFps) { fzUI.myFps = new Set(); storage.getAllBooksWithStates().then((a) => { fzUI.myFps = new Set(a.map((e) => bookFp(e.book))); fzRender(); }); }
+  const list = (L && L.list) || [], done = list.filter((b) => b.f).length;
+  const head = `<div class="fz-libhead"><button class="fz-ib" data-fz="back">→</button><div class="fz-avw">${fzAv(u)}${fzDot(u)}</div><div class="flex-1 min-w-0"><b>کتێبخانەی ${escapeHtml(u.n || '')}</b><small>${toKuDigits(list.length)} کتێب · ${toKuDigits(done)} تەواوکراو · ${fzStatus(u)}</small></div><button class="fz-ib" data-fz="chat:${fid}">💬</button><button class="fz-ib danger" data-fz="unf:${fid}" title="لابردنی هاوڕێ">💔</button></div>`;
+  if (!L || (L.loading && !L.list)) return head + '<div class="fz-center"><div class="fz-spin"></div></div>';
+  if (L.err) return head + `<p class="fz-empty">${escapeHtml(L.err)}</p>`;
+  const pk = fzUI.pick && fzUI.pick.fid === fid ? list.find((b) => b.key === fzUI.pick.key) : null;
+  let det = '';
+  if (pk) {
+    const mine = fzUI.myFps.has(pk.fp), me = fzU();
+    const pend = Object.values(fz.loans).find((x) => x.b === me && x.o === fid && x.fp === pk.fp && ['req', 'acc', 'box', 'act'].includes(x.st));
+    const race = Object.values(fz.races).find((r) => r.fp === pk.fp && r.m.includes(fid) && !r.win);
+    let act = '';
+    if (pk.lent) act = `<p class="fz-tag">📤 ئێستا لای ${escapeHtml(pk.lent.n)}ـە${pk.lent.due ? ' — ' + toKuDigits(Math.max(0, fzDaysLeft(pk.lent.due))) + ' ڕۆژی ماوە' : ''}</p>`;
+    else if (pend) act = `<p class="fz-tag ok">${pend.st === 'req' ? '📩 داوات کرد — چاوەڕێی وەڵامە' : pend.st === 'act' ? '📥 ئێستا لای تۆیە' : '📦 لە ڕێگادایە...'}</p>`;
+    else if (mine) act = '<p class="fz-tag">✓ ئەم کتێبە لای تۆش هەیە</p>';
+    else if (pk.lend) act = `<div class="fz-ask"><span>📩 داوای قەرز بۆ:</span>${[7, 14, 30].map((d) => `<button class="rb !py-1" data-fz="ask:${d}">${toKuDigits(d)} ڕۆژ</button>`).join('')}</div>`;
+    else act = '<p class="fz-tag">🔒 ئەم کتێبە قەرز نادرێت</p>';
+    if (mine && !race && !pk.f) act += `<button class="rb !py-1" data-fz="race">⚔️ پێشبڕکێ: کێ یەکەم تەواوی دەکات؟</button>`;
+    if (race) act += `<p class="fz-tag ok">⚔️ پێشبڕکێکەتان بەردەوامە — لە 🏆 ببینە</p>`;
+    det = `<div class="fz-det">${pk.c ? `<img src="${pk.c}" alt="">` : '<div class="fz-nocov">📕</div>'}<div class="flex-1 min-w-0"><b>${escapeHtml(pk.t)}</b><small>${toKuDigits(pk.n || 0)} لاپەڕە · ${pk.f ? '✓ تەواوی کردووە' : toKuDigits(pk.p || 0) + '٪ خوێندراوە'}</small><div class="fz-bar"><i style="width:${pk.p || 0}%"></i></div>${act}</div><button class="fz-x" data-fz="unpick">✕</button></div>`;
+  }
+  return head + det + (list.length ? `<div class="fz-shelf">${list.map((b) => `<button class="fz-book ${pk && pk.key === b.key ? 'on' : ''} ${b.lent ? 'lent' : ''}" data-fz="book:${b.key}">${b.c ? `<img src="${b.c}" alt="" loading="lazy">` : `<span>${escapeHtml(b.t)}</span>`}<em>${b.f ? '✓' : toKuDigits(b.p || 0) + '٪'}</em>${b.lent ? '<u>📤</u>' : ''}<i style="width:${b.p || 0}%"></i></button>`).join('')}</div>` : '<p class="fz-empty">هێشتا هیچ کتێبێکی دیار نییە</p>');
+}
+/* ---------- 🏆 leaderboard ---------- */
+function fzLbView() {
+  const P = fz.lbP, me = fzU(), mine = fzStats();
+  const rows = [{ id: me, u: Object.assign({}, fz.me, { st: mine, on: true, seen: Date.now() }), me: 1 }].concat(Object.values(fz.friends).filter((f) => f.u).map((f) => ({ id: f.id, u: f.u })));
+  const cw = fzWeekKey(), cm = fzMonthKey();
+  const val = (s) => !s ? 0 : P === 'wk' ? (s.wk === cw ? s.wp : 0) : P === 'mo' ? (s.mk === cm ? s.mp : 0) : s.ap || 0;
+  rows.forEach((r) => { r.v = val(r.u.st); });
+  rows.sort((a, b) => b.v - a.v || ((b.u.st || {}).pg || 0) - ((a.u.st || {}).pg || 0));
+  const medal = ['🥇', '🥈', '🥉'];
+  const pod = rows.slice(0, 3);
+  const podHtml = rows.length > 1 ? `<div class="fz-podium">${[1, 0, 2].map((i) => pod[i] ? `<div class="fz-pod p${i + 1} ${pod[i].me ? 'me' : ''}"><div class="fz-avw">${fzAv(pod[i].u, 1)}${fzDot(pod[i].u)}</div><b>${escapeHtml(pod[i].u.n || '')}</b><small>${toKuDigits(pod[i].v)} خاڵ</small><div class="fz-step">${medal[i]}</div></div>` : '<div></div>').join('')}</div>` : '';
+  const races = Object.values(fz.races).sort((a, b) => (!!a.win - !!b.win) || b.at - a.at).slice(0, 6);
+  return `<div class="fz-seg">${[['wk', 'ئەم هەفتەیە'], ['mo', 'ئەم مانگە'], ['all', 'هەموو کات']].map(([k, t]) => `<button data-fz="lbp:${k}" class="${P === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+  <p class="fz-small text-center">${toKuDigits(rows.length)} خوێنەر لە نێوان تۆ و هاوڕێکانت</p>
+  ${podHtml}
+  <div class="fz-rank">${rows.map((r, i) => { const s = r.u.st || {}; const md = (r.u.md || []).length; return `<div class="fz-row ${r.me ? 'me' : ''}"><span class="fz-no">${i < 3 ? medal[i] : toKuDigits(i + 1)}</span><div class="fz-avw">${fzAv(r.u)}${fzDot(r.u)}</div><div class="flex-1 min-w-0"><b>${escapeHtml(r.u.n || '')}${r.me ? ' (تۆ)' : ''}${md ? ` <span title="مەدالیای مانگانە">🏅${md > 1 ? toKuDigits(md) : ''}</span>` : ''}</b><small>📄 ${toKuDigits(s.pg || 0)} لاپەڕە · 📕 ${toKuDigits(s.bk || 0)} کتێب · ⏱️ ${toKuDigits(s.mn || 0)} خولەک${s.sk ? ` · 🔥 ${toKuDigits(s.sk)} ڕۆژ` : ''}</small></div><b class="fz-v">${toKuDigits(r.v)}</b></div>`; }).join('')}</div>
+  ${races.length ? '<h4 class="fz-h">⚔️ پێشبڕکێی کتێب</h4>' + races.map((r) => { const o = r.m.find((x) => x !== me), on = fzName(o), pm = (r.p || {})[me] || 0, po = (r.p || {})[o] || 0; return `<div class="fz-race ${r.win ? 'won' : ''}"><b>«${escapeHtml(r.t)}»</b>${r.win ? `<span class="fz-tag ok">🏁 ${r.win === me ? 'تۆ بردتەوە!' : escapeHtml(fzName(r.win)) + ' بردیەوە'}</span>` : ''}<div class="fz-rl"><span>تۆ</span><div class="fz-bar"><i style="width:${pm}%"></i></div><em>${toKuDigits(pm)}٪</em></div><div class="fz-rl"><span>${escapeHtml(on)}</span><div class="fz-bar o"><i style="width:${po}%"></i></div><em>${toKuDigits(po)}٪</em></div></div>`; }).join('') : ''}
+  <details class="fz-how"><summary>❓ خاڵ چۆن کۆ دەکرێتەوە؟</summary><ul><li>📄 هەر لاپەڕەیەک کە بەڕاستی خوێندبێتتەوە: <b>١ خاڵ</b> (لانی کەم چەند چرکەیەک لەسەری بمێنیتەوە — هەڵدانەوەی خێرا ناژمێردرێت).</li><li>📕 تەواوکردنی کتێبێک: <b>٥٠ خاڵ</b> (دەبێت لانی کەم نیوەی لاپەڕەکانی خوێندبێتەوە).</li><li>🔥 هەر ڕۆژێک ٥ لاپەڕە یان زیاتر: <b>+٥</b>.</li><li>هەمان لاپەڕە لە ماوەی ٣٠ ڕۆژدا تەنها جارێک دەژمێردرێت؛ ڕۆژانە لانی زۆر ٦٠٠ لاپەڕە.</li><li>🏅 یەکەمی مانگ لە نێوان هاوڕێکاندا مەدالیایەک وەردەگرێت کە لە پرۆفایلەکەیدا دەمێنێت.</li></ul></details>`;
+}
+/* ---------- 💬 chat ---------- */
+function fzChatView() {
+  const me = fzU();
+  if (!fz.chat) {
+    const F = Object.values(fz.friends).map((f) => ({ f, c: fz.chats[fzCid(f.id)] })).sort((a, b) => (((b.c && b.c.last) || {}).at || 0) - (((a.c && a.c.last) || {}).at || 0));
+    if (!F.length) return '<p class="fz-empty">کاتێک هاوڕێت هەبوو، لێرە قسە دەکەن 💬</p>';
+    return F.map(({ f, c }) => { const l = (c && c.last) || {}, u = f.u || {}, un = l.f && l.f !== me && l.at > (((c && c.rd) || {})[me] || 0); return `<button class="fz-card fz-chatrow ${un ? 'un' : ''}" data-fz="chat:${f.id}"><div class="fz-avw">${fzAv(u)}${fzDot(u)}</div><div class="flex-1 min-w-0 text-right"><b>${escapeHtml(u.n || '...')}</b><small>${l.s ? (l.f === me ? 'تۆ: ' : '') + escapeHtml(l.s) : fzStatus(u)}</small></div>${l.at ? `<em>${fzAgo(l.at)}</em>` : ''}${un ? '<i class="fz-un"></i>' : ''}</button>`; }).join('');
+  }
+  const fid = fz.chat, f = fz.friends[fid], u = (f && f.u) || {}, c = fz.chats[fzCid(fid)] || {}, theirRd = (c.rd || {})[fid] || 0;
+  const msgs = fz.msgs.map((m) => {
+    if (m.t === 'sys') return `<div class="fz-sys">${escapeHtml(m.s || '')} · ${fzAgo(m.at)}</div>`;
+    const mine = m.f === me; let body = '';
+    if (m.t === 'v') body = `<button class="fz-play" data-fz="play:${m.id}">${fzX.audioId === m.id ? '⏸️' : '▶️'}</button><span class="fz-wave">${'▮'.repeat(Math.min(14, 3 + (m.du || 1)))}</span><small>${toKuDigits(m.du || 0)}″</small>`;
+    else if (m.t === 'rec') body = `<div class="fz-recm">${m.x && m.x.c ? `<img src="${m.x.c}" alt="">` : '📕'}<div><small>📚 پێشنیاری کتێب</small><b>${escapeHtml((m.x && m.x.t) || '')}</b>${m.s ? `<p>${escapeHtml(m.s)}</p>` : ''}${!mine ? `<button class="rb !py-0.5 !text-[11px]" data-fz="seelib:${fid}:${escapeHtml((m.x && m.x.k) || '')}">📚 بینین لە کتێبخانەکەی</button>` : ''}</div></div>`;
+    else if (m.t === 'nr') body = `<div class="fz-nrm">🌙 <b>با پێکەوە بخوێنینەوە</b><small>«${escapeHtml((m.x && m.x.t) || '')}»</small>${!mine ? `<button class="rb primary !py-0.5 !text-[12px]" data-fz="join:${escapeHtml((m.x && m.x.code) || '')}">🌙 بەشداربوون</button>` : '<small>کۆد: ' + escapeHtml((m.x && m.x.code) || '') + '</small>'}</div>`;
+    else if (m.t === 'race') body = `<div class="fz-nrm">⚔️ <b>پێشبڕکێ!</b><small>کێ یەکەم «${escapeHtml(m.s || '')}» تەواو دەکات؟</small></div>`;
+    else body = escapeHtml(m.s || '').replace(/\n/g, '<br>');
+    return `<div class="fz-msg ${mine ? 'me' : ''}"><div class="fz-bub">${body}</div><small>${fzAgo(m.at)}${mine ? (theirRd >= m.at ? ' · ✓✓' : ' · ✓') : ''}</small></div>`;
+  }).join('');
+  return `<div class="fz-libhead"><button class="fz-ib" data-fz="back">→</button><div class="fz-avw">${fzAv(u)}${fzDot(u)}</div><div class="flex-1 min-w-0"><b>${escapeHtml(u.n || '')}</b><small>${fzStatus(u)}</small></div><button class="fz-ib ${fzOnline(u) ? '' : 'off'}" data-fz="call:${fid}" title="قسەکردن">📞</button><button class="fz-ib" data-fz="nr:${fid}" title="خوێندنەوەی پێکەوە">🌙</button><button class="fz-ib" data-fz="lib:${fid}" title="کتێبخانەکەی">📚</button></div>
+  <div id="fz-thread" class="fz-thread">${fz.msgsReady ? msgs || '<p class="fz-empty">یەکەم پەیام بنووسە 👋</p>' : '<div class="fz-center"><div class="fz-spin"></div></div>'}</div>
+  ${fzUI.recPick ? fzRecPickView() : ''}
+  <div class="fz-compose">${fzX.rec ? `<button class="fz-ib rec" data-fz="mic">⏹️</button><span class="fz-rect">🔴 تۆمار دەکرێت... <b id="fz-rec-t">٠″</b></span>` : `<button class="fz-ib" data-fz="mic" title="پەیامی دەنگی">🎙️</button><button class="fz-ib" data-fz="recpick" title="پێشنیاری کتێب">📚</button><textarea id="fz-msg" class="field" rows="1" placeholder="پەیامێک بنووسە..." maxlength="1000"></textarea><button class="fz-ib send" data-fz="send">➤</button>`}</div>`;
+}
+function fzRecPickView() {
+  if (!fzUI.myBooks) { fzUI.myBooks = []; storage.getAllBooksWithStates().then((a) => { const loc = fzLoc(), hide = settings.fzHide || {}; fzUI.myBooks = a.filter((e) => !loc.borrowed[e.book.id] && !hide[e.book.id]).sort((x, y) => (y.state.lastOpened || 0) - (x.state.lastOpened || 0)).slice(0, 40); fzRender(); }); }
+  return `<div class="fz-pick"><div class="flex items-center justify-between"><b>📚 کام کتێب پێشنیار دەکەیت؟</b><button class="fz-x" data-fz="recpick">✕</button></div><div class="fz-shelf sm">${fzUI.myBooks.map((e) => `<button class="fz-book" data-fz="recsend:${e.book.id}">${e.book.coverDataUrl ? `<img src="${e.book.coverDataUrl}" alt="" loading="lazy">` : `<span>${escapeHtml(e.book.title)}</span>`}</button>`).join('')}</div></div>`;
+}
+/* ---------- 📚 loans ---------- */
+function fzLoansView() {
+  const me = fzU(), all = Object.values(fz.loans).sort((a, b) => b.at - a.at), loc = fzLoc();
+  const P = (x) => fzX.prog && fzX.prog[x.id] ? `<div class="fz-bar"><i data-fzprog="${x.id}" style="width:${Math.round(fzX.prog[x.id].f * 100)}%"></i></div>` : '';
+  const cov = (x) => x.c ? `<img class="fz-lc" src="${x.c}" alt="">` : '<span class="fz-lc">📕</span>';
+  const asks = all.filter((x) => x.o === me && x.st === 'req');
+  const mine = all.filter((x) => x.b === me && ['acc', 'box', 'act'].includes(x.st));
+  const lent = all.filter((x) => x.o === me && ['acc', 'box', 'act'].includes(x.st));
+  const wait = all.filter((x) => x.b === me && x.st === 'req');
+  const hist = all.filter((x) => ['done', 'no', 'ret', 'rec'].includes(x.st)).slice(0, 8);
+  const due = (x) => x.due ? (fzDaysLeft(x.due) > 0 ? `⏳ ${toKuDigits(fzDaysLeft(x.due))} ڕۆژی ماوە` : '⏰ کاتی گەڕاندنەوە ڕۆیشت') : '';
+  let h = '<p class="fz-small">📚 کاتێک کتێبێک قەرز دەدەیت، لای تۆ دادەخرێت تا دەگەڕێتەوە؛ کاتێکیش دەیگەڕێنیتەوە لە ئامێرەکەت دەسڕێتەوە — وەک کتێبی ڕاستەقینە. کتێب ڕاستەوخۆ لە ئامێرەوە بۆ ئامێر دەڕوات.</p>';
+  if (asks.length) h += '<h4 class="fz-h">📩 داواکان بۆ تۆ</h4>' + asks.map((x) => `<div class="fz-card">${cov(x)}<div class="flex-1 min-w-0"><b>«${escapeHtml(x.t)}»</b><small>${escapeHtml(x.bn)} بۆ ${toKuDigits(x.days || 14)} ڕۆژ داوای دەکات</small></div><button class="rb primary !py-1" data-fz="lacc:${x.id}">✓ قەرزی بدە</button><button class="rb !py-1" data-fz="lno:${x.id}">✕</button></div>`).join('');
+  if (mine.length) h += '<h4 class="fz-h">📥 کتێبی قەرزکراو لای من</h4>' + mine.map((x) => { const bid = Object.keys(loc.borrowed).find((k) => loc.borrowed[k].lid === x.id); return `<div class="fz-card">${cov(x)}<div class="flex-1 min-w-0"><b>«${escapeHtml(x.t)}»</b><small>هی ${escapeHtml(x.on)} · ${x.st === 'act' && bid ? due(x) : x.st === 'box' ? '📮 لە سندوقی پۆستدایە، وەردەگیرێت...' : '📦 ' + escapeHtml(x.on) + ' دەینێرێت — هەردووکتان با ئەپەکە کراوە بێت'}</small>${P(x)}</div>${bid ? `<button class="rb primary !py-1" data-fz="lopen:${bid}">📖</button><button class="rb !py-1" data-fz="lret:${x.id}">↩️ گەڕاندنەوە</button>` : ''}</div>`; }).join('');
+  if (lent.length) h += '<h4 class="fz-h">📤 کتێبەکانم لای هاوڕێکانم</h4>' + lent.map((x) => `<div class="fz-card">${cov(x)}<div class="flex-1 min-w-0"><b>«${escapeHtml(x.t)}»</b><small>لای ${escapeHtml(x.bn)} · ${x.st === 'act' ? due(x) : x.st === 'box' ? '📮 چاوەڕێیە ' + escapeHtml(x.bn) + ' وەریبگرێت' : x.wt ? '⏳ کاتێک هەردووکتان لە خەت بوون دەنێردرێت' : '📤 دەنێردرێت...'}</small>${P(x)}</div><button class="rb !py-1" data-fz="lrec:${x.id}">📕 وەرگرتنەوە</button></div>`).join('');
+  if (wait.length) h += '<h4 class="fz-h">⏳ داواکانم</h4>' + wait.map((x) => `<div class="fz-card dim">${cov(x)}<div class="flex-1 min-w-0"><b>«${escapeHtml(x.t)}»</b><small>چاوەڕێی وەڵامی ${escapeHtml(x.on)}</small></div><button class="rb !py-1" data-fz="lcan:${x.id}">پاشگەزبوونەوە</button></div>`).join('');
+  if (hist.length) h += '<h4 class="fz-h">🗂️ پێشتر</h4>' + hist.map((x) => `<div class="fz-card dim small"><div class="flex-1 min-w-0"><b>«${escapeHtml(x.t)}»</b><small>${x.o === me ? 'دام بە ' + escapeHtml(x.bn) : 'لە ' + escapeHtml(x.on) + 'ـەوە'} · ${x.st === 'no' ? 'ڕەتکرایەوە' : 'گەڕایەوە ✓'}</small></div></div>`).join('');
+  if (!asks.length && !mine.length && !lent.length && !wait.length && !hist.length) h += '<p class="fz-empty">هێشتا هیچ قەرزێک نییە — لە 👥 کتێبخانەی هاوڕێیەک بکەرەوە و کتێبێک داوا بکە 📚</p>';
+  return h;
+}
+/* ---------- 📰 feed ---------- */
+function fzFeedView() {
+  if (!fzUI.feed || Date.now() - fzUI.feedAt > 60000) { if (!fzUI.feedLoading) { fzUI.feedLoading = 1; fzFeed().then((f) => { fzUI.feed = f; fzUI.feedAt = Date.now(); fzUI.feedLoading = 0; fzRender(); }).catch(() => { fzUI.feedLoading = 0; }); } }
+  if (!fzUI.feed) return '<div class="fz-center"><div class="fz-spin"></div></div>';
+  if (!fzUI.feed.length) return '<p class="fz-empty">کاتێک تۆ یان هاوڕێکانت کتێبێک تەواو بکەن، لێرە دەردەکەوێت 📰</p>';
+  const me = fzU(), who = (u) => (u === me ? fz.me : (fz.friends[u] || {}).u) || {};
+  const txt = (e, n) => e.t === 'fin' ? `🏆 <b>${n}</b> کتێبی «${escapeHtml(e.s)}»ـی تەواو کرد` : e.t === 'medal' ? `🏅 <b>${n}</b> یەکەمی مانگی ${escapeHtml(e.s)} بوو` : e.t === 'race' ? `🏁 <b>${n}</b> پێشبڕکێی «${escapeHtml(e.s)}»ـی بردەوە` : `✨ <b>${n}</b> ${escapeHtml(e.s)}`;
+  return fzUI.feed.map((e) => { const u = who(e.u), r = e.r || {}, cnt = (em) => Object.values(r).filter((x) => x === em).length; return `<div class="fz-card fz-ev">${fzAv(u)}<div class="flex-1 min-w-0"><p>${txt(e, escapeHtml(u.n || ''))}</p><small>${fzAgo(e.at)}</small><div class="fz-reacts">${['❤️', '👏', '🔥'].map((em) => `<button class="${r[me] === em ? 'on' : ''}" data-fz="react:${e.u}:${e.id}:${em}">${em}${cnt(em) ? ' ' + toKuDigits(cnt(em)) : ''}</button>`).join('')}</div></div></div>`; }).join('');
+}
+/* ---------- ⚙️ me ---------- */
+function fzMeView() {
+  const sw = (id, on, ic, t, d) => `<button class="hd-row ${on ? 'on' : ''}" data-fz="${id}"><span class="hd-ic">${ic}</span><span><b>${t}</b><small>${d}</small></span><i class="hd-sw"></i></button>`;
+  const md = (fz.me.md || []);
+  return `<div class="hd-grid">
+  <button class="hd-row" data-fz="editprof"><span class="hd-ic">${fz.me.av || '🙂'}</span><span><b>${escapeHtml(fz.me.n)} · <span dir="ltr">@${escapeHtml(fz.me.h)}</span></b><small>گۆڕینی ناو، وێنە و ئایدی</small></span></button>
+  ${md.length ? `<div class="fz-card"><span class="text-2xl">🏅</span><div><b>${toKuDigits(md.length)} مەدالیای مانگانە</b><small>${md.map((x) => escapeHtml(x.m)).join(' · ')}</small></div></div>` : ''}
+  ${sw('tgl:online', settings.fzShowOnline !== false, '🟢', 'پیشاندانی «لە خەتە»', 'هاوڕێکانت دەبینن کەی ئۆنلاینیت. ئەگەر بیکوژێنیتەوە تۆش «نادیار» دەبیت')}
+  ${sw('tgl:lend', !settings.fzNoLend, '📚', 'ڕێگەدان بە داوای قەرز', 'هاوڕێکانت دەتوانن داوای کتێبەکانت بکەن (هەمیشە خۆت بڕیار دەدەیت)')}
+  ${sw('tgl:auto', settings.fzAuto !== false, '⚡', 'پەیوەندی خۆکار', 'کاتێک ئەپەکە دەکەیتەوە پەیام و بانگەواز وەردەگریت. بۆ iPadـی زۆر هێواش دەتوانیت بیکوژێنیتەوە — ئەوکات تەنها کاتێک 👥 دەکەیتەوە پەیوەندی دەکات')}
+  <button class="hd-row" data-fz="hidebooks"><span class="hd-ic">🙈</span><span><b>شاردنەوەی کتێب</b><small>ئەو کتێبانەی ناتەوێت هاوڕێکانت ببینن (${toKuDigits(Object.keys(settings.fzHide || {}).length)} شاراوە)</small></span></button>
+  ${fzUI.hideOpen ? fzHideView() : ''}
+  <button class="hd-row" data-fz="sharecfg"><span class="hd-ic">🔗</span><span><b>لینکی ڕێکخستن بۆ هاوڕێکەت</b><small>هاوڕێکەت ئەم لینکە بکاتەوە، پێویست ناکات Firebase دروست بکات</small></span></button>
+  ${fzUI.cfgQr ? `<div class="fz-qr">${qrSvg(fzCfgLink(), 4)}<input id="fz-cfglink" class="field" readonly dir="ltr" value="${escapeHtml(fzCfgLink())}"><button class="rb !py-1" data-fz="copycfg">📋 کۆپی</button></div>` : ''}
+  <button class="hd-row" data-fz="setup"><span class="hd-ic">🛠️</span><span><b>ڕێکخستنی Firebase و یاساکان</b><small>ئەگەر شتێک کار ناکات، یاساکان دووبارە دابنێ</small></span></button>
+  <button class="hd-row" data-fz="logout"><span class="hd-ic">🚪</span><span><b>دەرچوون</b><small>${escapeHtml(fz.user.email || '')} — کتێب و خاڵەکانت لەسەر ئامێرەکەت دەمێنن</small></span></button></div>`;
+}
+function fzHideView() {
+  if (!fzUI.allBooks) { fzUI.allBooks = []; storage.getAllBooksWithStates().then((a) => { const loc = fzLoc(); fzUI.allBooks = a.filter((e) => !loc.borrowed[e.book.id]); fzRender(); }); }
+  const H = settings.fzHide || {};
+  return `<div class="fz-hide">${fzUI.allBooks.map((e) => `<label><input type="checkbox" data-fzhide="${e.book.id}" ${H[e.book.id] ? 'checked' : ''}> ${escapeHtml(e.book.title)}</label>`).join('') || '<small>هیچ کتێبێک نییە</small>'}</div>`;
+}
+function fzCfgLink() { const c = fzCfg() || {}; return location.origin + location.pathname + '#fzcfg=' + btoa(unescape(encodeURIComponent(JSON.stringify(c)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function fzCopy(text) {
+  const done = () => showToast('کۆپی کرا 📋', 'success');
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => { fzCopyOld(text); done(); }); else { fzCopyOld(text); done(); }
+}
+function fzCopyOld(text) { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); } catch {} t.remove(); }
+
+/* ---------- actions ---------- */
+async function fzAct(a, el) {
+  const [k, ...rest] = a.split(':'), v = rest.join(':');
+  const run = async (f) => { try { if (el) el.disabled = true; await f(); } catch (e) { showToast(e && e.code ? fzErr(e) : String((e && e.message) || e), 'error'); } finally { if (el && el.isConnected) el.disabled = false; } fzRender(); };
+  if (k === 'tab') { fz.tab = v; fz.sub = ''; fzUI.pick = null; if (v !== 'chat' && fz.chat) fzCloseChat(); if (v === 'feed') fzUI.feedAt = 0; return fzRender(true); }
+  if (k === 'setup') { fzUI.setupOpen = 1; return fzRender(true); }
+  if (k === 'setupclose') { fzUI.setupOpen = 0; return fzRender(true); }
+  if (k === 'showrules') { fzUI.showRules = !fzUI.showRules; return fzRender(true); }
+  if (k === 'copyrules') return fzCopy(FZ_RULES);
+  if (k === 'savecfg') {
+    const c = fzParseCfg(($('fz-cfg') || {}).value); if (!c) { showToast('ئەمە ڕێکخستنی Firebase نییە — ئەو بەشە کۆپی بکە کە apiKey و projectId ی تێدایە', 'error'); return; }
+    const old = fzCfg(); fzS(FZ_CFG, c); fzUI.setupOpen = 0;
+    if (old && old.projectId !== c.projectId && fz.app) { showToast('✅ پاشەکەوت کرا — ئەپەکە دەکرێتەوە...', 'success'); setTimeout(() => location.reload(), 900); return; }
+    showToast('✅ Firebase ئامادەیە', 'success'); return run(() => fzStart());
+  }
+  if (k === 'retry') { fz.err = ''; fz.loading = null; return run(() => fzStart()); }
+  if (k === 'am') { fzUI.authMode = v; return fzRender(true); }
+  if (k === 'eye') { fzUI.showPw = !fzUI.showPw; return fzRender(true); }
+  if (k === 'auth') { const em = ($('fz-em') || {}).value || '', pw = ($('fz-pw') || {}).value || ''; if (!em || !pw) { showToast('ئیمەیڵ و وشەی نهێنی بنووسە', 'error'); return; } return run(() => fzSignup(em, pw, fzUI.authMode === 'in')); }
+  if (k === 'reset') { const em = (($('fz-em') || {}).value || '').trim(); if (!em) { showToast('سەرەتا ئیمەیڵەکەت بنووسە', 'info'); return; } return run(async () => { await fz.L.sendPasswordResetEmail(fz.auth, em); showToast('📧 بەستەرێک بۆ ئیمەیڵەکەت نێردرا (Spam ـیش بپشکنە)', 'success'); }); }
+  if (k === 'av') { fzUI.av = v; return fzRender(true); }
+  if (k === 'editprof') { fzUI.editProfile = 1; fzUI.av = fz.me.av; return fzRender(true); }
+  if (k === 'noedit') { fzUI.editProfile = 0; return fzRender(true); }
+  if (k === 'saveprof') return run(async () => { await fzSaveProfile(($('fz-nm') || {}).value, fzUI.av || (fz.me && fz.me.av) || FZ_AV[0], ($('fz-hd') || {}).value); fzUI.editProfile = 0; showToast('✅ پرۆفایل پاشەکەوت کرا', 'success'); if (fz.pendingAdd) { const h = fz.pendingAdd; fz.pendingAdd = ''; fzUI.found = await fzFind(h); } });
+  if (k === 'find') { const q = ($('fz-q') || {}).value; if (!q || !q.trim()) return; return run(async () => { fzUI.found = await fzFind(q); }); }
+  if (k === 'add') return run(() => fzRequest(fzUI.found));
+  if (k === 'acc') return run(() => fzAccept(v));
+  if (k === 'dec') return run(() => fzDecline(v));
+  if (k === 'copyid') return fzCopy('@' + fz.me.h);
+  if (k === 'qr') { fzUI.qr = !fzUI.qr; return fzRender(true); }
+  if (k === 'share') { try { await navigator.share({ title: 'کتێبخانەکەم', text: `لە «کتێبخانەکەم» ببە بە هاوڕێم: @${fz.me.h}`, url: fzShareLink() }); } catch {} return; }
+  if (k === 'lib') { fzUI.myFps = null; fz.tab = 'friends'; if (fz.chat) fzCloseChat(); fz.sub = 'lib:' + v; fzUI.pick = null; return fzRender(true); }
+  if (k === 'seelib') { fzUI.myFps = null; const [fid, key] = v.split(':'); fz.tab = 'friends'; if (fz.chat) fzCloseChat(); fz.sub = 'lib:' + fid; fzUI.pick = key ? { fid, key } : null; return fzRender(true); }
+  if (k === 'back') { if (fz.chat) fzCloseChat(); fz.sub = ''; fzUI.pick = null; fzUI.recPick = 0; return fzRender(true); }
+  if (k === 'book') { const fid = fz.sub.slice(4); fzUI.pick = fzUI.pick && fzUI.pick.key === v ? null : { fid, key: v }; return fzRender(true); }
+  if (k === 'unpick') { fzUI.pick = null; return fzRender(true); }
+  if (k === 'ask') { const fid = fzUI.pick.fid, b = ((fzUI.lib[fid] || {}).list || []).find((x) => x.key === fzUI.pick.key); if (!b) return; return run(() => fzLoanAsk(fid, b, +v)); }
+  if (k === 'race') { const fid = fzUI.pick.fid, b = ((fzUI.lib[fid] || {}).list || []).find((x) => x.key === fzUI.pick.key); if (!b) return; return run(() => fzRaceStart(fid, b)); }
+  if (k === 'unf') return run(() => fzUnfriend(v));
+  if (k === 'chat') { fz.sub = ''; fzUI.recPick = 0; fzOpenChat(v); return; }
+  if (k === 'send') { const t = $('fz-msg'), s = (t && t.value || '').trim(); if (!s) return; t.value = ''; t.dataset.fzFresh = '1'; return run(async () => { await fzSendMsg(fz.chat, { t: 'x', s: s.slice(0, 1000) }); }); }
+  if (k === 'mic') return run(() => fzRecToggle());
+  if (k === 'play') { const m = fz.msgs.find((x) => x.id === v); if (m) fzPlay(m, el); return; }
+  if (k === 'recpick') { fzUI.recPick = !fzUI.recPick; fzUI.myBooks = null; return fzRender(true); }
+  if (k === 'recsend') { const e = (fzUI.myBooks || []).find((x) => x.book.id === v); if (!e) return; fzUI.recPick = 0; const note = await confirmDialog({ title: '📚 ' + e.book.title, message: 'دێڕێک بۆ هاوڕێکەت بنووسە (ئارەزوومەندانە)', okText: '📤 ناردن', input: '' }); if (note === false || note === null) return fzRender(true); return run(async () => { await fzSendMsg(fz.chat, { t: 'rec', s: typeof note === 'string' ? note.slice(0, 300) : '', x: { t: e.book.title, c: await fzThumb(e.book.coverDataUrl), fp: bookFp(e.book), k: fzKey(bookFp(e.book)) } }); }); }
+  if (k === 'nr') return run(() => fzInviteRead(v));
+  if (k === 'join') { closeModal('modal-fz'); nrJoin(v); return; }
+  if (k === 'call') return fzCallStart(v);
+  if (k === 'lbp') { fz.lbP = v; return fzRender(true); }
+  if (k === 'lacc') return run(() => fzLoanAccept(v));
+  if (k === 'lno') return run(() => fzLoanDecline(v));
+  if (k === 'lret') return run(() => fzLoanReturn(v));
+  if (k === 'lrec') return run(() => fzLoanRecall(v));
+  if (k === 'lcan') return run(() => fzLoanCancel(v));
+  if (k === 'lopen') { closeModal('modal-fz'); openBookInReader(v); return; }
+  if (k === 'react') { const [u, id, em] = v.split(':'); const e = (fzUI.feed || []).find((x) => x.id === id && x.u === u); if (!e) return; return run(async () => { await fzReact(e, em); e.r = e.r || {}; if (e.r[fzU()] === em) delete e.r[fzU()]; else e.r[fzU()] = em; }); }
+  if (k === 'tgl') { if (v === 'online') settings.fzShowOnline = settings.fzShowOnline === false; if (v === 'lend') settings.fzNoLend = !settings.fzNoLend; if (v === 'auto') settings.fzAuto = settings.fzAuto === false; saveSettings(); if (v === 'online') fzBeat(); if (v === 'lend') { fzS(FZ_SH, {}); fzShelfSync(); } return fzRender(true); }
+  if (k === 'hidebooks') { fzUI.hideOpen = !fzUI.hideOpen; fzUI.allBooks = null; return fzRender(true); }
+  if (k === 'sharecfg') { fzUI.cfgQr = !fzUI.cfgQr; if (fzUI.cfgQr && navigator.share) { try { await navigator.share({ title: 'ڕێکخستنی هاوڕێکان', text: 'ئەم لینکە بکەرەوە بۆ ئەوەی ببینە هاوڕێی من لە «کتێبخانەکەم»', url: fzCfgLink() }); } catch {} } return fzRender(true); }
+  if (k === 'copycfg') return fzCopy(fzCfgLink());
+  if (k === 'logout') { if (!(await confirmDialog({ title: '🚪 دەرچوون', message: 'دەتەوێت لە ئەکاونتەکەت بچیتە دەرەوە؟ هەر کاتێک بتەوێت دەتوانیت دووبارە بچیتە ژوورەوە.', okText: 'دەرچوون' }))) return; return run(async () => { await fz.L.updateDoc(fzD('users', fzU()), { on: false }).catch(() => {}); await fz.L.signOut(fz.auth); fzS(FZ_SH, {}); }); }
+}
+function initPart23c() {
+  p11Add(`
+#modal-fz .modal-box{padding-bottom:12px}
+.fz-center{display:grid;place-items:center;gap:10px;padding:34px 10px;text-align:center}
+.fz-spin{width:34px;height:34px;border-radius:50%;border:3px solid rgba(212,175,55,.25);border-top-color:#d4af37;animation:fzSpin .8s linear infinite}@keyframes fzSpin{to{transform:rotate(360deg)}}
+.fz-lead{font-size:13.5px;line-height:1.8}.fz-note{font-size:12px;background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.3);border-radius:12px;padding:8px 10px;line-height:1.7}
+.fz-small{font-size:11px;opacity:.65;line-height:1.7}.fz-empty{text-align:center;font-size:12.5px;opacity:.7;padding:18px 8px;line-height:1.8}
+.fz-steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:8px}.fz-steps li{counter-increment:s;position:relative;padding:8px 38px 8px 10px;border-radius:12px;background:rgba(255,255,255,.04);font-size:12.5px;line-height:1.9}
+.fz-steps li::before{content:counter(s);position:absolute;right:8px;top:8px;width:22px;height:22px;border-radius:50%;background:#d4af37;color:#1a1208;font-weight:700;display:grid;place-items:center;font-size:12px}
+.fz-steps a{color:#7dd3fc;text-decoration:underline}.fz-steps i{font-style:normal;white-space:nowrap;color:#fde68a;direction:ltr;unicode-bidi:isolate}
+.fz-rules{font:11px/1.5 ui-monospace,monospace;height:180px;direction:ltr;text-align:left;white-space:pre}.fz-cfgbox{font:12px/1.5 ui-monospace,monospace;height:120px;direction:ltr;text-align:left}
+.fz-auth{display:grid;gap:9px;max-width:420px;margin:0 auto}.fz-eye{position:absolute;left:8px;top:50%;transform:translateY(-50%);font-size:16px}.fz-link{font-size:12px;color:#7dd3fc;text-decoration:underline}
+.fz-lbl{font-size:11.5px;opacity:.75}.fz-hwrap{display:flex;align-items:center;gap:6px;direction:ltr}.fz-hwrap span{font-weight:700;color:#d4af37}
+.fz-avs{display:grid;grid-template-columns:repeat(8,1fr);gap:5px}.fz-avs button{font-size:22px;padding:5px 0;border-radius:12px;background:rgba(255,255,255,.05)}.fz-avs button.on{background:rgba(212,175,55,.35);outline:2px solid #d4af37}
+.fz-seg{display:flex;gap:4px;background:rgba(0,0,0,.25);border-radius:12px;padding:3px}.fz-seg button{flex:1;padding:6px 4px;border-radius:9px;font-size:12.5px}.fz-seg button.on{background:#d4af37;color:#1a1208;font-weight:700}
+.fz-top{display:flex;align-items:center;gap:10px}.fz-top b{display:block;font-size:15px;color:#fde68a}.fz-top small{font-size:11px;opacity:.75}
+.fz-pts{text-align:center;background:rgba(212,175,55,.14);border-radius:12px;padding:4px 10px}.fz-pts b{display:block;color:#fcd34d;font-size:16px}.fz-pts small{font-size:10px;opacity:.7}
+.fz-av{display:inline-grid;place-items:center;width:38px;height:38px;border-radius:50%;background:linear-gradient(145deg,rgba(212,175,55,.28),rgba(120,70,30,.4));font-size:21px;flex:none}.fz-av.big{width:48px;height:48px;font-size:27px}
+.fz-avw{position:relative;flex:none}.fz-dot{position:absolute;bottom:0;left:0;width:12px;height:12px;border-radius:50%;background:#6b7280;border:2px solid #1a1208}.fz-dot.on{background:#22c55e;box-shadow:0 0 8px #22c55e}.fz-dot.hide{background:transparent;border-color:transparent}
+.fz-tabs{display:grid;grid-template-columns:repeat(6,1fr);gap:3px;margin:8px 0;position:sticky;top:-18px;z-index:2;background:rgba(26,18,8,.92);border-radius:14px;padding:3px}
+.fz-tabs button{position:relative;display:grid;justify-items:center;font-size:17px;padding:5px 0;border-radius:11px}.fz-tabs button span{font-size:9.5px;opacity:.8}.fz-tabs button.on{background:rgba(212,175,55,.28)}
+.fz-tabs button i{position:absolute;top:1px;left:4px;min-width:16px;height:16px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;font-style:normal;display:grid;place-items:center;padding:0 3px}
+.fz-pane{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}.fz-h{font-size:12.5px;font-weight:700;color:#fcd34d;margin-top:6px}
+.fz-card{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:14px;background:rgba(255,255,255,.045);border:1px solid rgba(212,175,55,.14);width:100%}
+.fz-card b{display:block;font-size:13px}.fz-card small{display:block;font-size:11px;opacity:.72;line-height:1.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fz-card.dim{opacity:.75}.fz-card.small{padding:5px 10px}
+.fz-ib{width:36px;height:36px;border-radius:12px;background:rgba(255,255,255,.07);font-size:16px;flex:none;display:grid;place-items:center}.fz-ib.off{opacity:.4}.fz-ib.danger{background:rgba(239,68,68,.12)}.fz-ib.send{background:#d4af37;color:#1a1208;font-weight:700}.fz-ib.rec{background:#ef4444;animation:fzPulse 1s infinite}
+@keyframes fzPulse{50%{box-shadow:0 0 0 6px rgba(239,68,68,.25)}}
+.fz-tag{display:inline-block;font-size:11.5px;padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.08)}.fz-tag.ok{background:rgba(34,197,94,.18);color:#bbf7d0}
+.fz-idcard{display:flex;align-items:center;gap:6px;padding:10px 12px;border-radius:16px;background:linear-gradient(135deg,rgba(212,175,55,.22),rgba(120,70,30,.25));border:1px solid rgba(212,175,55,.4)}.fz-idcard>div{flex:1;min-width:0}.fz-idcard small{display:block;font-size:10.5px;opacity:.75}.fz-idcard b{font-size:17px;color:#fde68a;letter-spacing:.5px}
+.fz-qr{display:grid;justify-items:center;gap:6px;padding:6px}.fz-qr small{font-size:11px;opacity:.7}
+.fz-search{display:flex;gap:6px}.fz-search .field{flex:1;min-width:0}
+.fz-libhead{display:flex;align-items:center;gap:8px;position:sticky;top:22px;z-index:1;background:rgba(26,18,8,.9);padding:4px 0;border-radius:12px}.fz-libhead b{display:block;font-size:13.5px}.fz-libhead small{display:block;font-size:11px;opacity:.72}
+.fz-shelf{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:9px;padding:10px 8px 14px;border-radius:14px;background:linear-gradient(180deg,rgba(60,35,15,.35),rgba(30,18,8,.55));box-shadow:inset 0 -8px 0 rgba(90,55,25,.55)}.fz-shelf.sm{grid-template-columns:repeat(auto-fill,minmax(58px,1fr));max-height:190px;overflow:auto}
+.fz-book{position:relative;aspect-ratio:3/4.2;border-radius:3px 7px 7px 3px;overflow:hidden;background:#3b2412;box-shadow:-3px 4px 8px rgba(0,0,0,.45),inset 3px 0 0 rgba(0,0,0,.25);transition:transform .18s}.fz-book:active,.fz-book.on{transform:translateY(-6px)}.fz-book.on{outline:2px solid #d4af37}
+.fz-book img{width:100%;height:100%;object-fit:cover}.fz-book span{display:grid;place-items:center;height:100%;padding:4px;font-size:10px;color:#fde68a;text-align:center;line-height:1.4}
+.fz-book em{position:absolute;bottom:5px;right:4px;font-style:normal;font-size:9.5px;font-weight:700;background:rgba(0,0,0,.7);color:#fcd34d;padding:0 4px;border-radius:5px}.fz-book>i{position:absolute;bottom:0;right:0;height:3px;background:#d4af37}
+.fz-book u{position:absolute;top:3px;left:3px;text-decoration:none;font-size:13px}.fz-book.lent img{filter:grayscale(.8) brightness(.7)}
+.fz-det{display:flex;gap:10px;padding:10px;border-radius:14px;background:rgba(212,175,55,.1);border:1px solid rgba(212,175,55,.35);position:relative}.fz-det img,.fz-nocov{width:70px;aspect-ratio:3/4.2;object-fit:cover;border-radius:4px;flex:none;display:grid;place-items:center;font-size:30px;background:#3b2412}
+.fz-det b{display:block;font-size:14px;color:#fde68a;padding-left:22px}.fz-det small{display:block;font-size:11.5px;opacity:.75;margin:2px 0 6px}.fz-det>div{display:grid;gap:6px;align-content:start}
+.fz-x{position:absolute;top:6px;left:8px;font-size:14px;opacity:.7}.fz-ask{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:12px}
+.fz-bar{height:5px;border-radius:99px;background:rgba(255,255,255,.12);overflow:hidden;flex:1}.fz-bar i{display:block;height:100%;background:linear-gradient(90deg,#fbbf24,#d4af37);border-radius:99px;transition:width .4s}.fz-bar.o i{background:linear-gradient(90deg,#60a5fa,#38bdf8)}
+.fz-podium{display:grid;grid-template-columns:1fr 1fr 1fr;align-items:end;gap:6px;margin:6px 0 2px}.fz-pod{display:grid;justify-items:center;gap:2px;text-align:center}.fz-pod b{font-size:12px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fz-pod small{font-size:10.5px;opacity:.75}
+.fz-step{width:100%;border-radius:10px 10px 4px 4px;display:grid;place-items:center;font-size:24px;background:linear-gradient(180deg,rgba(212,175,55,.45),rgba(120,70,30,.4))}.fz-pod.p1 .fz-step{height:74px;background:linear-gradient(180deg,#fcd34d,#b8860b)}.fz-pod.p2 .fz-step{height:54px;background:linear-gradient(180deg,#e5e7eb,#9ca3af)}.fz-pod.p3 .fz-step{height:40px;background:linear-gradient(180deg,#f0a868,#a0522d)}
+.fz-pod.p1 .fz-av{box-shadow:0 0 0 3px #fcd34d,0 0 18px rgba(252,211,77,.6)}.fz-pod.me b{color:#fde68a}
+.fz-rank{display:grid;gap:5px}.fz-row{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:13px;background:rgba(255,255,255,.04)}.fz-row.me{background:rgba(212,175,55,.16);border:1px solid rgba(212,175,55,.4)}
+.fz-row b{display:block;font-size:13px}.fz-row small{display:block;font-size:10.5px;opacity:.7}.fz-no{width:24px;text-align:center;font-weight:700;font-size:15px}.fz-v{font-size:16px;color:#fcd34d}
+.fz-race{padding:8px 10px;border-radius:13px;background:rgba(255,255,255,.04);display:grid;gap:4px}.fz-race b{font-size:12.5px}.fz-rl{display:flex;align-items:center;gap:6px;font-size:11px}.fz-rl span{width:58px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fz-rl em{font-style:normal;width:32px}
+.fz-how{font-size:12px;background:rgba(255,255,255,.03);border-radius:12px;padding:6px 10px}.fz-how summary{cursor:pointer;opacity:.85}.fz-how ul{margin:6px 0 0;padding-right:16px;display:grid;gap:4px;line-height:1.7;list-style:disc}
+.fz-chatrow{text-align:right}.fz-chatrow em{font-style:normal;font-size:10px;opacity:.6;flex:none}.fz-chatrow.un b{color:#fde68a}.fz-un{width:10px;height:10px;border-radius:50%;background:#ef4444;flex:none}
+.fz-thread{height:min(52vh,460px);overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:8px 4px;border-radius:14px;background:rgba(0,0,0,.18);-webkit-overflow-scrolling:touch}
+.fz-msg{display:flex;flex-direction:column;align-items:flex-start;max-width:82%}.fz-msg.me{align-self:flex-end;align-items:flex-end}.fz-msg>small{font-size:9.5px;opacity:.55;padding:0 6px}
+.fz-bub{padding:7px 11px;border-radius:16px 16px 16px 4px;background:rgba(255,255,255,.09);font-size:13.5px;line-height:1.65;word-break:break-word;display:flex;align-items:center;gap:6px}.fz-msg.me .fz-bub{background:linear-gradient(135deg,#b8860b,#d4af37);color:#1a1208;border-radius:16px 16px 4px 16px}
+.fz-play{font-size:18px}.fz-wave{letter-spacing:-2px;opacity:.6;font-size:11px}.fz-sys{align-self:center;font-size:10.5px;opacity:.65;background:rgba(255,255,255,.05);padding:2px 10px;border-radius:99px}
+.fz-recm{display:flex;gap:8px;align-items:flex-start}.fz-recm img{width:42px;border-radius:3px}.fz-recm b{display:block;font-size:13px}.fz-recm small{font-size:10px;opacity:.75}.fz-recm p{font-size:12px;margin:2px 0}
+.fz-nrm{display:grid;gap:3px;justify-items:start}.fz-nrm small{font-size:11px;opacity:.8}
+.fz-compose{display:flex;align-items:flex-end;gap:5px}.fz-compose .field{flex:1;resize:none;min-height:38px;max-height:110px}.fz-rect{flex:1;font-size:13px}
+.fz-pick{padding:8px;border-radius:14px;background:rgba(212,175,55,.1);display:grid;gap:6px}
+.fz-ev p{font-size:12.5px;line-height:1.7}.fz-reacts{display:flex;gap:5px;margin-top:3px}.fz-reacts button{font-size:12px;padding:1px 8px;border-radius:99px;background:rgba(255,255,255,.06)}.fz-reacts button.on{background:rgba(212,175,55,.35)}
+.fz-hide{display:grid;gap:4px;max-height:220px;overflow:auto;padding:6px 10px;border-radius:12px;background:rgba(255,255,255,.03);font-size:12.5px}.fz-hide label{display:flex;gap:7px;align-items:center}
+.fz-lc{width:38px;aspect-ratio:3/4.2;object-fit:cover;border-radius:3px;flex:none;display:grid;place-items:center;font-size:20px;background:#3b2412}
+.fz-badge{position:absolute;top:-5px;left:-5px;min-width:17px;height:17px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;display:grid;place-items:center;padding:0 3px;font-weight:700}#btn-fz{position:relative}
+.smart-tile .fz-tb{position:absolute;top:4px;left:6px;min-width:16px;height:16px;border-radius:99px;background:#ef4444;color:#fff;font-size:10px;display:grid;place-items:center;font-style:normal}#smart-fz{position:relative}
+.fz-rib{position:absolute;top:30%;left:-4px;right:-4px;text-align:center;font-size:10.5px;font-weight:700;padding:3px 2px;background:rgba(26,18,8,.88);color:#fde68a;border-block:1px solid rgba(212,175,55,.6);transform:rotate(-8deg);pointer-events:none;z-index:2}
+.fz-locked img{filter:grayscale(.85) brightness(.6)}.fz-borrowed .fz-rib{background:rgba(14,60,40,.9);color:#bbf7d0;border-color:rgba(34,197,94,.6)}
+#fz-call{position:fixed;inset:0;z-index:9990;display:none;place-items:center;background:rgba(8,5,2,.72);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}#fz-call.show{display:grid}
+.fz-call-card{display:grid;justify-items:center;gap:8px;padding:28px 34px;border-radius:28px;background:linear-gradient(160deg,#2a1a0c,#120b05);border:1px solid rgba(212,175,55,.4);box-shadow:0 20px 60px rgba(0,0,0,.6);min-width:260px}
+.fz-call-av{width:96px;height:96px;border-radius:50%;display:grid;place-items:center;font-size:54px;background:linear-gradient(145deg,rgba(212,175,55,.35),rgba(120,70,30,.5))}.fz-call-card.ring .fz-call-av,.fz-call-card.incoming .fz-call-av{animation:fzRing 1.4s ease-in-out infinite}
+@keyframes fzRing{0%,100%{box-shadow:0 0 0 0 rgba(34,197,94,.5)}50%{box-shadow:0 0 0 18px rgba(34,197,94,0)}}
+.fz-call-card b{font-size:19px;color:#fde68a}.fz-call-card small{font-size:13px;opacity:.8;min-height:18px}.fz-call-btns{display:flex;gap:26px;margin-top:10px}
+.fz-cb{width:62px;height:62px;border-radius:50%;font-size:26px;display:grid;place-items:center}.fz-cb.yes{background:#22c55e;animation:fzRing 1.4s infinite}.fz-cb.no{background:#ef4444}.fz-cb.mute{background:rgba(255,255,255,.14)}.fz-cb.mute.on{background:#f59e0b}
+`, p11Modal('modal-fz', '👥 هاوڕێکان', '<div id="fz-body"></div>', true));
+  const bar = $('btn-open-stats');
+  if (bar) bar.insertAdjacentHTML('beforebegin', '<button id="btn-fz" class="rb" title="هاوڕێکان">👥 <span class="hidden sm:inline">هاوڕێکان</span><b id="fz-badge" class="fz-badge hidden"></b></button>');
+  const bt = $('btn-fz'); if (bt) bt.addEventListener('click', () => openFz());
+  const m = $('modal-fz');
+  m.addEventListener('click', (e) => { const b = e.target.closest('[data-fz]'); if (b && m.contains(b)) { e.preventDefault(); fzAct(b.dataset.fz, b); } });
+  m.addEventListener('change', (e) => { const c = e.target.closest('[data-fzhide]'); if (!c) return; settings.fzHide = settings.fzHide || {}; if (c.checked) settings.fzHide[c.dataset.fzhide] = 1; else delete settings.fzHide[c.dataset.fzhide]; saveSettings(); fzShelfSync(); });
+  m.addEventListener('keydown', (e) => {
+    if (e.target.id === 'fz-q' && e.key === 'Enter') { e.preventDefault(); fzAct('find'); }
+    if (e.target.id === 'fz-msg' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); fzAct('send'); }
+    if ((e.target.id === 'fz-pw' || e.target.id === 'fz-em') && e.key === 'Enter') { e.preventDefault(); fzAct('auth'); }
+  });
+  m.addEventListener('input', (e) => { if (e.target.id === 'fz-msg') { e.target.style.height = 'auto'; e.target.style.height = Math.min(110, e.target.scrollHeight) + 'px'; delete e.target.dataset.fzFresh; } if (e.target.id === 'fz-hd') { const v = e.target.value.toLowerCase().replace(/[^a-z0-9_.]/g, ''); if (v !== e.target.value) e.target.value = v; } });
+  MODAL_ON_CLOSE['modal-fz'] = () => { if (fz.chat) fzCloseChat(); fzUI.recPick = 0; if (fzX.rec) try { fzX.rec.stop(); } catch {} };
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-fzc]'); if (!b) return; const a = b.dataset.fzc; if (a === 'yes') fzCallAnswer(); else if (a === 'no') { if (fzX.call && fzX.call.role === 'in' && fzX.call.st === 'incoming') fzCallDecline(); else fzCallEnd('📴 قسەکردن کۆتایی هات'); } else if (a === 'end') fzCallEnd('📴 قسەکردن کۆتایی هات'); else if (a === 'mute') fzCallMute(); });
+  // smart panel tile + search entry
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-fz" class="smart-tile"><span>👥</span>هاوڕێکان و پێشبڕکێ<i class="fz-tb" style="display:none"></i></button>');
+  const t = $('smart-fz'); if (t) t.addEventListener('click', () => openFz());
+  FX.push({ id: 'fz', ic: '👥', t: 'هاوڕێکان — کتێبخانەی یەکتر، ڕیزبەندی، چات، قسەکردن، قەرزی کتێب', cat: 'share', run: '#smart-fz', book: 0, kw: 'friends leaderboard chat call lend borrow points rank هاوڕێ ڕیزبەندی خاڵ قەرز چات پێشبڕکێ' });
+  // keep "x minutes ago" and online dots fresh while the room is open (no work otherwise)
+  setInterval(() => { if (fzIsOpen() && !document.hidden && !document.activeElement.closest('#modal-fz textarea,#modal-fz input')) fzRender(); }, 30000);
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
