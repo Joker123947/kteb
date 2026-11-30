@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-29 22:03';
+    window.__APP_BUILD__ = '2026-11-30 18:06';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8594,6 +8594,7 @@ function initFeatures() {
   try { initPart22a(); } catch (e) { console.error('initPart22a', e); }
   try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
   try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
+  try { initPart25a(); } catch (e) { console.error('initPart25a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -28970,6 +28971,9 @@ service cloud.firestore {
         allow read: if signed() && (u == me() || isFriend(u));
         allow write: if signed() && u == me();
       }
+      match /saved/{s} {
+        allow read, write: if signed() && u == me();
+      }
       match /ev/{e} {
         allow read: if signed() && (u == me() || isFriend(u));
         allow create, delete: if signed() && u == me();
@@ -29534,6 +29538,639 @@ function initPart24a() {
 @media (hover:hover){.lib.slm-3d .spine.sl-3d:hover .sl-cov{transform:perspective(520px) rotateY(-40deg);transition:transform .35s ease}.lib.sl-lite .spine.sl-3d:hover .sl-cov{transform:matrix(.62,-.06,0,1,0,0)}}
 `);
 }
+
+/* =====================================================================
+   PART 25a — 🌐 TRANSLATOR inside the app (Google Translate engine)
+   type / paste / speak / photo → any of ~110 languages · listen · copy ·
+   ⭐ save (25b) · ✨ polish with Gemini · 5 hand-made themes.
+   Engine: Google's free endpoint (no key) → MyMemory → Gemini. Long text is
+   split on sentence ends and joined back. Results are cached on the device.
+   ===================================================================== */
+const TX_LANGS = [
+  ['ckb', 'کوردی (سۆرانی)'], ['ku', 'کوردی (کورمانجی) · Kurmancî'], ['bd', 'کوردی (بادینی) · Gemini'], ['en', 'ئینگلیزی · English'], ['ar', 'عەرەبی · العربية'], ['fa', 'فارسی'], ['tr', 'تورکی · Türkçe'],
+  ['de', 'ئەڵمانی · Deutsch'], ['fr', 'فەرەنسی · Français'], ['es', 'ئیسپانی · Español'], ['it', 'ئیتاڵی · Italiano'], ['ru', 'ڕووسی · Русский'], ['sv', 'سویدی · Svenska'], ['nl', 'هۆڵەندی · Nederlands'],
+  ['el', 'یۆنانی · Ελληνικά'], ['pt', 'پورتوگالی · Português'], ['zh-CN', 'چینی · 中文'], ['ja', 'ژاپۆنی · 日本語'], ['ko', 'کۆری · 한국어'], ['hi', 'هیندی · हिन्दी'], ['ur', 'ئوردو · اردو'],
+  ['iw', 'عیبری · עברית'], ['az', 'ئازەری · Azərbaycan'], ['hy', 'ئەرمەنی · Հայերեն'], ['ka', 'جۆرجی · ქართული'], ['ps', 'پەشتۆ · پښتو'], ['tk', 'تورکمانی · Türkmen'], ['uz', 'ئۆزبەکی · Oʻzbek'],
+  ['kk', 'قازاخی · Қазақ'], ['ky', 'قیرغیزی · Кыргыз'], ['tg', 'تاجیکی · Тоҷикӣ'], ['uk', 'ئۆکراینی · Українська'], ['pl', 'پۆڵەندی · Polski'], ['cs', 'چیکی · Čeština'], ['sk', 'سلۆڤاکی · Slovenčina'],
+  ['hu', 'هەنگاری · Magyar'], ['ro', 'ڕۆمانی · Română'], ['bg', 'بولگاری · Български'], ['sr', 'سڕبی · Српски'], ['hr', 'کرواتی · Hrvatski'], ['bs', 'بۆسنی · Bosanski'], ['sl', 'سلۆڤێنی · Slovenščina'],
+  ['mk', 'مەقدۆنی · Македонски'], ['sq', 'ئەلبانی · Shqip'], ['da', 'دانیمارکی · Dansk'], ['no', 'نەرویجی · Norsk'], ['fi', 'فینلەندی · Suomi'], ['is', 'ئایسلەندی · Íslenska'], ['et', 'ئیستۆنی · Eesti'],
+  ['lv', 'لاتڤی · Latviešu'], ['lt', 'لیتوانی · Lietuvių'], ['ga', 'ئیرلەندی · Gaeilge'], ['cy', 'وێڵزی · Cymraeg'], ['eu', 'باسکی · Euskara'], ['ca', 'کاتالۆنی · Català'], ['gl', 'گالیسی · Galego'],
+  ['mt', 'ماڵتی · Malti'], ['lb', 'لوکسمبورگی · Lëtzebuergesch'], ['be', 'بیلاڕووسی · Беларуская'], ['id', 'ئیندۆنیزی · Indonesia'], ['ms', 'مالیزی · Melayu'], ['tl', 'فیلیپینی · Filipino'], ['vi', 'ڤێتنامی · Tiếng Việt'],
+  ['th', 'تایلەندی · ไทย'], ['lo', 'لاوی · ລາວ'], ['km', 'کەمبۆدی · ខ្មែរ'], ['my', 'میانماری · မြန်မာ'], ['zh-TW', 'چینیی کۆن · 繁體中文'], ['mn', 'مەنگۆلی · Монгол'], ['ne', 'نیپاڵی · नेपाली'],
+  ['bn', 'بەنگالی · বাংলা'], ['pa', 'پەنجابی · ਪੰਜਾਬੀ'], ['gu', 'گوجەراتی · ગુજરાતી'], ['mr', 'ماراتی · मराठी'], ['ta', 'تامیلی · தமிழ்'], ['te', 'تێلوگو · తెలుగు'], ['kn', 'کەنادا · ಕನ್ನಡ'],
+  ['ml', 'مالایالام · മലയാളം'], ['si', 'سینهالی · සිංහල'], ['sd', 'سیندی · سنڌي'], ['ug', 'ئویغووری · ئۇيغۇرچە'], ['am', 'ئەمهەری · አማርኛ'], ['so', 'سۆماڵی · Soomaali'], ['sw', 'سواحیلی · Kiswahili'],
+  ['ha', 'هاوسا · Hausa'], ['yo', 'یۆرۆبا · Yorùbá'], ['ig', 'ئیگبۆ · Igbo'], ['zu', 'زولو · isiZulu'], ['xh', 'خۆسا · isiXhosa'], ['af', 'ئەفریکانس · Afrikaans'], ['mg', 'مالاگاسی · Malagasy'],
+  ['rw', 'کینیارواندا · Kinyarwanda'], ['ny', 'چیچێوا · Chichewa'], ['sn', 'شۆنا · Shona'], ['st', 'سێسۆتۆ · Sesotho'], ['eo', 'ئێسپەرانتۆ · Esperanto'], ['la', 'لاتینی · Latina'], ['yi', 'ییدیش · ייִדיש'],
+  ['ht', 'کریۆلی هایتی · Kreyòl'], ['haw', 'هاوایی · ʻŌlelo Hawaiʻi'], ['mi', 'ماوری · Māori'], ['sm', 'ساموایی · Samoan'], ['co', 'کۆرسیکی · Corsu'], ['fy', 'فریسی · Frysk'], ['gd', 'سکۆتلەندی · Gàidhlig'],
+  ['jw', 'جاڤەیی · Jawa'], ['su', 'سوندی · Sunda'], ['ceb', 'سێبوانۆ · Cebuano'], ['hmn', 'همۆنگ · Hmong'], ['tt', 'تەتەری · Татар'], ['or', 'ئۆدیا · ଓଡ଼ିଆ'], ['dv', 'دیڤێهی · ދިވެހި']
+];
+const TX_NAME = Object.fromEntries(TX_LANGS);
+const TX_RTL = new Set(['ckb', 'bd', 'ar', 'fa', 'ur', 'iw', 'ps', 'sd', 'ug', 'yi', 'dv']);
+const TX_SPEECH = { en: 'en-US', ar: 'ar-SA', fa: 'fa-IR', tr: 'tr-TR', de: 'de-DE', fr: 'fr-FR', es: 'es-ES', it: 'it-IT', ru: 'ru-RU', sv: 'sv-SE', nl: 'nl-NL', el: 'el-GR', pt: 'pt-PT', 'zh-CN': 'zh-CN', ja: 'ja-JP', ko: 'ko-KR', hi: 'hi-IN', ur: 'ur-PK', iw: 'he-IL', uk: 'uk-UA', pl: 'pl-PL', az: 'az-AZ' };
+const TX_THEMES = [['gold', 'شەوی زێڕین'], ['paper', 'کاغەزی سپی'], ['dawn', 'بەرەبەیان'], ['snow', 'بەفری چیا'], ['manu', 'دەستنووسی کۆن']];
+const TX_HIST = 'kurdish_tx_hist_v1';
+const txU = { view: 'tr', src: '', out: '', det: '', via: '', busy: 0, tok: 0, t: 0, lastKey: '', sheet: '', q: '', fold: '', cards: null, ci: 0, flip: 0 };
+const txName = (c) => TX_NAME[c] || c;
+const txShort = (c) => (c === 'auto' ? 'دۆزینەوەی خۆکار' : txName(c).split(' · ')[0]);
+function txSl() { return settings.txSl || 'auto'; }
+function txTl() { return settings.txTl || 'ckb'; }
+function txSetLang(which, code) {
+  if (which === 'sl') settings.txSl = code; else settings.txTl = code;
+  if (code !== 'auto') { const r = (settings.txRecent || []).filter((x) => x !== code); r.unshift(code); settings.txRecent = r.slice(0, 6); }
+  saveSettings();
+}
+
+/* ---------------- engine ---------------- */
+function txChunks(t, max = 1400) {
+  if (t.length <= max) return [t];
+  const out = []; let cur = '';
+  t.split(/(?<=[.!?؟。！？\n])/).forEach((s) => { if ((cur + s).length > max && cur) { out.push(cur); cur = ''; } while (s.length > max) { out.push(s.slice(0, max)); s = s.slice(max); } cur += s; });
+  if (cur) out.push(cur);
+  return out;
+}
+async function txGoogle(text, sl, tl) {
+  let out = '', det = '';
+  for (const part of txChunks(text)) {
+    const j = await fetchJsonTimeout(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(part)}`, 10000);
+    out += ((j && j[0]) || []).map((x) => (x && x[0]) || '').join('');
+    if (!det && j && typeof j[2] === 'string') det = j[2];
+  }
+  return { text: out.trim(), det };
+}
+async function txGemini(text, sl, tl) {
+  const name = tl === 'bd' ? 'Kurdish Badini (Behdînî) written in Arabic script' : tl === 'ckb' ? 'natural Central Kurdish (Sorani)' : txName(tl).split(' · ').pop();
+  const sys = tl === 'bd' && typeof BD_RULES !== 'undefined' ? BD_RULES : tl === 'ckb' ? AI_KU_RULES : AI_NEUTRAL_RULES;
+  return (await aiCall({ kind: 'fast', system: sys, prompt: `Translate the text into ${name}${sl !== 'auto' ? ' (from ' + txName(sl).split(' · ').pop() + ')' : ''}. Keep meaning, tone and line breaks. Output only the translation.\n\n${text}` })).trim();
+}
+/** → { text, det, via } ; throws when every engine failed */
+async function txTranslate(text, sl, tl) {
+  const t = String(text || '').trim(); if (!t) return { text: '' };
+  const key = `tx|${sl}|${tl}|${t}`;
+  const hit = trChainCache()[key]; if (hit) return { text: hit.t, det: hit.d || '', via: hit.v };
+  const errs = [];
+  if (tl !== 'bd' && sl !== 'bd') {
+    try { const r = await txGoogle(t, sl, tl); if (r.text) { trChainPut(key, { t: r.text, v: 'Google', d: r.det }); return { text: r.text, det: r.det, via: 'Google' }; } } catch (e) { errs.push('Google: ' + (e.name === 'AbortError' ? 'کات تەواو بوو' : e.message)); }
+    if (t.length <= 480 && tl !== 'ku') {
+      try { const out = await trViaMyMemory(t, sl === 'auto' ? 'auto' : sl, tl); if (out) { trChainPut(key, { t: out, v: 'MyMemory' }); return { text: out, det: '', via: 'MyMemory' }; } } catch (e) { errs.push('MyMemory: ' + e.message); }
+    }
+  }
+  if (typeof aiKey === 'function' && aiKey()) {
+    try { const out = await txGemini(t, sl, tl); if (out) { trChainPut(key, { t: out, v: 'Gemini' }); return { text: out, det: '', via: 'Gemini' }; } } catch (e) { errs.push('Gemini: ' + (aiFriendlyError ? aiFriendlyError(e) : e.message)); }
+  } else if (tl === 'bd') errs.push('بادینی پێویستی بە کلیلی Gemini هەیە (⚙️ ڕێکخستن)');
+  const e = new Error(errs.join(' · ') || 'no engine'); e.list = errs; throw e;
+}
+async function txPolish() {
+  if (!txU.out) return;
+  if (!(typeof aiKey === 'function' && aiKey())) { showToast('✨ بۆ باشترکردن کلیلی Gemini پێویستە (⚙️ ڕێکخستن)', 'info'); return; }
+  const tl = txTl(), name = tl === 'ckb' ? 'natural, fluent Central Kurdish (Sorani)' : txName(tl).split(' · ').pop();
+  txU.busy = 1; txPaintOut();
+  try {
+    const out = (await aiCall({ kind: 'text', system: tl === 'ckb' ? AI_KU_RULES : tl === 'bd' && typeof BD_RULES !== 'undefined' ? BD_RULES : AI_NEUTRAL_RULES, prompt: `Source text:\n${txU.src}\n\nDraft translation:\n${txU.out}\n\nRewrite the draft as a careful human translator into ${name}: correct meaning, natural word order, proper idioms. Output only the improved translation.` })).trim();
+    if (out) { txU.out = out; txU.via = 'Gemini ✨'; trChainPut(`tx|${txSl()}|${tl}|${txU.src.trim()}`, { t: out, v: 'Gemini ✨', d: txU.det }); }
+  } catch (e) { showToast(aiFriendlyError ? aiFriendlyError(e) : String(e.message || e), 'error'); }
+  txU.busy = 0; txPaintOut();
+}
+function txRun(now) {
+  clearTimeout(txU.t);
+  const go = async () => {
+    const src = txU.src.trim(), sl = txSl(), tl = txTl(), key = sl + '|' + tl + '|' + src;
+    if (!src) { txU.out = ''; txU.det = ''; txU.via = ''; txU.err = ''; txU.lastKey = ''; txPaintOut(); return; }
+    if (key === txU.lastKey && txU.out) return;
+    const tok = ++txU.tok; txU.busy = 1; txU.err = ''; txPaintOut();
+    try {
+      const r = await txTranslate(src, sl, tl); if (tok !== txU.tok) return;
+      Object.assign(txU, { out: r.text, det: r.det || '', via: r.via || '', lastKey: key });
+      txHistAdd(src, r.text, sl === 'auto' ? r.det || 'auto' : sl, tl);
+    } catch (e) { if (tok !== txU.tok) return; txU.out = ''; txU.err = navigator.onLine === false ? '📴 ئینتەرنێت نییە — ئەوەی پێشتر وەرگێڕدراوە بەبێ ئینتەرنێت کار دەکات' : '⚠️ وەرگێڕان سەرکەوتوو نەبوو. ' + (e.list && e.list.length ? e.list[0] : ''); }
+    if (tok === txU.tok) { txU.busy = 0; txPaintOut(); }
+  };
+  if (now) go(); else txU.t = setTimeout(go, window.__TX_DEBOUNCE__ != null ? window.__TX_DEBOUNCE__ : 650);
+}
+function txHist() { try { return JSON.parse(localStorage.getItem(TX_HIST) || '[]'); } catch { return []; } }
+function txHistAdd(s, t, sl, tl) {
+  if (!t) return; const h = txHist().filter((x) => !(x.s === s && x.tl === tl)); h.unshift({ s: s.slice(0, 500), t: t.slice(0, 800), sl, tl, at: Date.now() });
+  try { localStorage.setItem(TX_HIST, JSON.stringify(h.slice(0, 30))); } catch {}
+}
+
+/* ---------------- 🔊 listen ---------------- */
+function txSpeak(text, lang) {
+  text = String(text || '').trim(); if (!text) return;
+  try { stopAllSpeech(); } catch {}
+  const L = lang === 'auto' ? (txU.det || detectLang(text)) : lang;
+  if ((L === 'ckb' || L === 'bd' || L === 'ku') && typeof kuVoiceActive === 'function' && kuVoiceActive() && L !== 'ku') { kuSpeak(text, () => {}); return; }
+  if (!('speechSynthesis' in window)) { showToast('🔇 ئەم ئامێرە خوێندنەوەی دەنگی نییە', 'error'); return; }
+  const code = (TX_SPEECH[L] || L || '').toLowerCase(), base = code.split('-')[0];
+  const vs = speechSynthesis.getVoices(), v = vs.find((x) => x.lang.toLowerCase() === code) || vs.find((x) => x.lang.toLowerCase().startsWith(base));
+  if (!v && (L === 'ckb' || L === 'bd')) { showToast('🔊 بۆ دەنگی کوردی، لە ⚙️ ڕێکخستن دەنگی کوردی هەڵبکە', 'info'); return; }
+  const u = new SpeechSynthesisUtterance(text); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = TX_SPEECH[L] || L;
+  u.rate = settings.ttsRate || 1; speechSynthesis.speak(u);
+}
+/* ---------------- 🎙️ speak to translate ---------------- */
+async function txListen() {
+  const sl = txSl() === 'auto' ? (detectLang(txU.src || '') === 'ckb' ? 'ckb' : 'en') : txSl();
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (txU.rec) { try { txU.rec.stop(); } catch {} return; }
+  if (SR && TX_SPEECH[sl]) {
+    const r = new SR(); txU.rec = r; r.lang = TX_SPEECH[sl]; r.interimResults = true; r.continuous = false;
+    const base = txU.src ? txU.src.replace(/\s*$/, ' ') : '';
+    r.onresult = (ev) => { let s = ''; for (const x of ev.results) s += x[0].transcript; txU.src = base + s; const ta = $('tx-src'); if (ta) ta.value = txU.src; txRun(); };
+    r.onerror = (ev) => { if (ev.error === 'not-allowed') showToast('🎙️ ڕێگە بە مایکرۆفۆن نەدراوە', 'error'); };
+    r.onend = () => { txU.rec = null; txPaintTools(); txRun(true); };
+    try { r.start(); txPaintTools(); } catch { txU.rec = null; }
+    return;
+  }
+  // Kurdish & others: record and let Gemini write it down
+  if (!(typeof aiKey === 'function' && aiKey())) { showToast('🎙️ بۆ قسەکردن بە کوردی کلیلی Gemini پێویستە', 'info'); return; }
+  const chunks = [];
+  try { await micOpen((f) => { chunks.push(f); }); } catch (e) { if (typeof nrMicWhy === 'function') nrMicWhy(e); return; }
+  txU.rec = { stop: async () => {
+    micClose(); txU.rec = null; txPaintTools(); clearTimeout(txU.recCut);
+    if (!chunks.length) return;
+    txU.busy = 1; txPaintOut();
+    try {
+      const said = (await aiCall({ kind: 'fast', system: AI_NEUTRAL_RULES, parts: [{ inlineData: { mimeType: 'audio/wav', data: pcmWavB64(chunks) } }, { text: `Write down exactly what is said${sl === 'ckb' ? ' (Central Kurdish, Arabic script)' : ''}. Output only the words.` }] })).trim();
+      txU.src = (txU.src ? txU.src.replace(/\s*$/, ' ') : '') + said; const ta = $('tx-src'); if (ta) ta.value = txU.src;
+    } catch (e) { showToast(aiFriendlyError ? aiFriendlyError(e) : String(e), 'error'); }
+    txU.busy = 0; txRun(true);
+  } };
+  txU.recCut = setTimeout(() => txU.rec && txU.rec.stop(), 30000);
+  txPaintTools();
+}
+/* ---------------- 📷 photo → text ---------------- */
+async function txPhoto(file) {
+  if (!file) return;
+  txU.busy = 1; txU.err = ''; txPaintOut();
+  try {
+    let text = '';
+    if (typeof aiKey === 'function' && aiKey()) {
+      const b64 = await blobToB64(file);
+      text = (await aiCall({ kind: 'fast', system: AI_NEUTRAL_RULES, parts: [{ inlineData: { mimeType: file.type || 'image/jpeg', data: b64 } }, { text: 'Read all text in this image exactly as written (keep its language and line breaks). Output only the text. If there is no text, output nothing.' }] })).trim();
+    } else {
+      const lk = { en: 'eng', ar: 'ara', fa: 'fas', ckb: 'ckb', ku: 'kmr' }[txSl()] || 'mix';
+      const img = await createImageBitmap(file), c = document.createElement('canvas'), sc = Math.min(1, 2200 / Math.max(img.width, img.height));
+      c.width = img.width * sc; c.height = img.height * sc; c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const w = await getOcrWorker(lk, () => {}); const { data } = await w.recognize(c); text = (data.text || '').trim(); c.width = c.height = 0;
+    }
+    if (!text) { showToast('📷 هیچ نووسینێک لە وێنەکەدا نەدۆزرایەوە', 'info'); }
+    else { txU.src = text; const ta = $('tx-src'); if (ta) ta.value = text; }
+  } catch (e) { showToast('📷 ' + (aiFriendlyError ? aiFriendlyError(e) : e.message), 'error'); }
+  txU.busy = 0; txRun(true);
+}
+
+/* ---------------- UI ---------------- */
+function openTranslator(text, opts = {}) {
+  closeAllPanels(); openModal('modal-tx');
+  if (opts.view) txU.view = opts.view;
+  if (text != null) { txU.src = String(text); txU.view = 'tr'; if (opts.tl) settings.txTl = opts.tl; }
+  txRender();
+  if (text != null) txRun(true);
+  setTimeout(() => { const ta = $('tx-src'); if (ta && !text && txU.view === 'tr' && !matchMedia('(pointer:coarse)').matches) ta.focus(); }, 60);
+}
+function txTheme() { const t = settings.txTheme; return TX_THEMES.some((x) => x[0] === t) ? t : 'gold'; }
+function txRender() {
+  const box = $('tx-body'); if (!box) return;
+  const th = txTheme(); box.dataset.theme = th; const mb = box.closest('.modal-box'); if (mb) mb.dataset.txTheme = th;
+  const nSaved = txSavedList().length;
+  box.innerHTML = `<div class="tx-band"></div>${th === 'manu' ? '<div class="tx-seal" aria-hidden="true">ک</div>' : ''}
+  <div class="tx-top"><div class="tx-tabs"><button data-tx="view:tr" class="${txU.view === 'tr' ? 'on' : ''}">🌐 وەرگێڕ</button><button data-tx="view:saved" class="${txU.view !== 'tr' ? 'on' : ''}">⭐ پاشەکەوتکراو <b>${toKuDigits(nSaved)}</b></button></div>
+  <div class="tx-themes" role="group" aria-label="ڕەنگ">${TX_THEMES.map(([k, n]) => `<button class="tx-dot d-${k} ${k === th ? 'on' : ''}" data-tx="theme:${k}" title="${n}" aria-label="${n}"></button>`).join('')}</div></div>
+  <div id="tx-view">${txU.view === 'tr' ? txTrHtml() : txU.view === 'cards' ? txCardsHtml() : txSavedHtml()}</div>
+  <div id="tx-sheet" class="tx-sheet ${txU.sheet ? '' : 'hidden'}">${txU.sheet ? txSheetHtml() : ''}</div>`;
+  if (txU.view === 'tr') { const ta = $('tx-src'); if (ta) { ta.value = txU.src; ta.dir = 'auto'; txGrow(ta); } txPaintOut(); }
+}
+function txTrHtml() {
+  const sl = txSl(), tl = txTl();
+  const chips = [...new Set([...(settings.txRecent || []), 'ckb', 'en', 'ar', 'ku', 'fa', 'tr'])].slice(0, 7);
+  const h = txHist().slice(0, 6);
+  return `<div class="tx-langbar"><button class="tx-lang" data-tx="sheet:sl">${escapeHtml(txShort(sl))}${sl === 'auto' && txU.det ? ` <small>(${escapeHtml(txShort(txU.det))})</small>` : ''} ▾</button><button class="tx-swap" data-tx="swap" aria-label="گۆڕینەوە">⇄</button><button class="tx-lang" data-tx="sheet:tl">${escapeHtml(txShort(tl))} ▾</button></div>
+  <div class="tx-chips">${chips.map((c) => `<button class="${c === tl ? 'on' : ''}" data-tx="tl:${c}">${escapeHtml(txShort(c))}</button>`).join('')}<button class="more" data-tx="sheet:tl">+${toKuDigits(TX_LANGS.length - 7)}</button></div>
+  <div class="tx-src-wrap"><textarea id="tx-src" class="tx-src" placeholder="لێرە بنووسە یان دایبنێ..." maxlength="5000" spellcheck="false"></textarea><span class="tx-count" id="tx-count"></span>
+  <div class="tx-tools" id="tx-tools">${txToolsHtml()}</div></div>
+  <div class="tx-out" id="tx-out" aria-live="polite"></div>
+  ${h.length ? `<div class="tx-hist"><div class="tx-h">🕘 پێشتر</div>${h.map((x, i) => `<button class="tx-hrow" data-tx="hist:${i}"><span dir="auto">${escapeHtml(x.s.slice(0, 60))}</span><span class="arr">←</span><span dir="auto">${escapeHtml(x.t.slice(0, 60))}</span>${txFindSaved(x.s, x.tl) ? '<i>★</i>' : ''}</button>`).join('')}</div>` : ''}`;
+}
+function txToolsHtml() {
+  return `<button data-tx="say:src" title="گوێگرتن">🔊</button><button data-tx="mic" class="${txU.rec ? 'rec' : ''}" title="قسەکردن">${txU.rec ? '⏹️' : '🎙️'}</button><label class="tx-tool" title="وێنە">📷<input type="file" accept="image/*" id="tx-photo" hidden></label><button data-tx="paste" title="Paste">📋</button><span class="flex-1"></span>${txU.src ? '<button data-tx="clear" title="سڕینەوە">✕</button>' : ''}`;
+}
+function txPaintTools() { const t = $('tx-tools'); if (t) t.innerHTML = txToolsHtml(); }
+function txPaintOut() {
+  const o = $('tx-out'); if (!o) return;
+  const c = $('tx-count'); if (c) c.textContent = txU.src ? toKuDigits(txU.src.length) + ' / ٥٠٠٠' : '';
+  const tl = txTl(), rtl = TX_RTL.has(tl);
+  if (txU.busy && !txU.out) { o.innerHTML = '<div class="tx-wait"><i></i><i></i><i></i></div>'; return; }
+  if (txU.err) { o.innerHTML = `<p class="tx-err">${escapeHtml(txU.err)}</p>`; return; }
+  if (!txU.out) { o.innerHTML = `<p class="tx-ph">وەرگێڕان لێرە دەردەکەوێت ✨</p>`; return; }
+  const sv = txFindSaved(txU.src.trim(), tl);
+  o.innerHTML = `<div class="tx-res ${txU.busy ? 'busy' : ''}" dir="${rtl ? 'rtl' : 'ltr'}">${escapeHtml(txU.out).replace(/\n/g, '<br>')}</div>
+  <div class="tx-via">لە ڕێگەی ${escapeHtml(txU.via)}</div>
+  <div class="tx-acts"><button class="tx-star ${sv ? 'on' : ''}" data-tx="star" aria-label="پاشەکەوت">${sv ? '★' : '☆'}</button><button data-tx="say:out">🔊 گوێگرتن</button><button data-tx="copy">📋 کۆپی</button><button data-tx="share">📤</button><span class="flex-1"></span><button class="tx-gem" data-tx="polish">✨ باشترکردن بە Gemini</button><button class="tx-g" data-tx="gt" title="کردنەوە لە Google Translate">G</button></div>
+  ${sv ? txFolderRow(sv) : ''}`;
+}
+function txFolderRow(it) {
+  const fs = txFolders();
+  return `<div class="tx-saved-note"><span>✓ پاشەکەوت کرا ${txCloudBadge()}</span><div class="tx-folds"><span>بەش:</span>${fs.map((f) => `<button class="${it.f === f ? 'on' : ''}" data-tx="fold:${it.id}:${escapeHtml(f)}">${escapeHtml(f)}</button>`).join('')}<button class="new" data-tx="newfold:${it.id}">+ بەشی نوێ</button></div></div>`;
+}
+function txSheetHtml() {
+  const w = txU.sheet, cur = w === 'sl' ? txSl() : txTl(), q = (txU.sq || '').trim().toLowerCase();
+  const rec = (settings.txRecent || []).filter((c) => TX_NAME[c]);
+  let list = TX_LANGS.filter(([c, n]) => !q || n.toLowerCase().includes(q) || c.toLowerCase() === q);
+  if (w === 'sl') list = list.filter(([c]) => c !== 'bd');
+  const row = ([c, n]) => `<button class="${c === cur ? 'on' : ''}" data-tx="pick:${w}:${c}">${escapeHtml(n)}${c === cur ? ' ✓' : ''}</button>`;
+  return `<div class="tx-sheet-box"><div class="tx-sheet-head"><b>${w === 'sl' ? 'لە چ زمانێکەوە؟' : 'بۆ چ زمانێک؟'}</b><button data-tx="sheet:" aria-label="داخستن">✕</button></div>
+  <input id="tx-sq" class="field" placeholder="🔎 گەڕان..." autocomplete="off" value="${escapeHtml(txU.sq || '')}">
+  <div class="tx-sheet-list">${w === 'sl' && !q ? `<button class="${cur === 'auto' ? 'on' : ''}" data-tx="pick:sl:auto">✨ دۆزینەوەی خۆکار${cur === 'auto' ? ' ✓' : ''}</button>` : ''}
+  ${rec.length && !q ? '<div class="tx-sh-h">دوایین بەکارهێنراو</div>' + rec.map((c) => row([c, TX_NAME[c]])).join('') + '<div class="tx-sh-h">هەموو زمانەکان</div>' : ''}${list.map(row).join('') || '<p class="tx-ph">نەدۆزرایەوە</p>'}</div></div>`;
+}
+function txGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(260, Math.max(96, ta.scrollHeight)) + 'px'; }
+async function txAct(a, el) {
+  const [k, ...r] = a.split(':'), v = r.join(':');
+  if (k === 'view') { txU.view = v; txU.sheet = ''; return txRender(); }
+  if (k === 'theme') { settings.txTheme = v; saveSettings(); return txRender(); }
+  if (k === 'sheet') { txU.sheet = v; txU.sq = ''; const s = $('tx-sheet'); s.innerHTML = v ? txSheetHtml() : ''; s.classList.toggle('hidden', !v); if (v && !matchMedia('(pointer:coarse)').matches) setTimeout(() => { const i = $('tx-sq'); i && i.focus(); }, 30); return; }
+  if (k === 'pick') { const [w, c] = v.split(':'); if (w === 'sl' && c === txTl() && txSl() !== 'auto') settings.txTl = txSl(); txSetLang(w, c); txU.sheet = ''; txU.lastKey = ''; txRender(); return txRun(true); }
+  if (k === 'tl') { txSetLang('tl', v); txU.lastKey = ''; txRender(); return txRun(true); }
+  if (k === 'swap') {
+    const sl = txSl() === 'auto' ? txU.det || '' : txSl(), tl = txTl();
+    if (!sl || sl === 'bd') { showToast('سەرەتا زمانی سەرچاوە دیاری بکە', 'info'); return; }
+    settings.txSl = tl === 'bd' ? 'ckb' : tl; settings.txTl = sl; saveSettings();
+    if (txU.out) { txU.src = txU.out; txU.out = ''; }
+    txU.lastKey = ''; txRender(); return txRun(true);
+  }
+  if (k === 'say') return txSpeak(v === 'src' ? txU.src : txU.out, v === 'src' ? txSl() : txTl());
+  if (k === 'mic') return txListen();
+  if (k === 'paste') { try { const t = await navigator.clipboard.readText(); if (t) { txU.src = t.slice(0, 5000); $('tx-src').value = txU.src; txGrow($('tx-src')); txPaintTools(); txRun(true); } } catch { showToast('📋 بۆ Paste، لە ناو خانەکە پەنجە ڕابگرە و Paste هەڵبژێرە', 'info'); } return; }
+  if (k === 'clear') { txU.src = ''; txU.out = ''; txU.err = ''; txU.lastKey = ''; const ta = $('tx-src'); ta.value = ''; txGrow(ta); txPaintTools(); txPaintOut(); ta.focus(); return; }
+  if (k === 'copy') { try { await navigator.clipboard.writeText(txU.out); showToast('کۆپی کرا 📋', 'success'); } catch { fzCopyOld ? fzCopyOld(txU.out) : 0; showToast('کۆپی کرا 📋', 'success'); } return; }
+  if (k === 'share') { const t = `${txU.src}\n— ${txU.out}`; if (navigator.share) { try { await navigator.share({ text: t }); } catch {} } else { try { await navigator.clipboard.writeText(t); showToast('کۆپی کرا 📋', 'success'); } catch {} } return; }
+  if (k === 'polish') return txPolish();
+  if (k === 'gt') { const sl = txSl(), tl = txTl() === 'bd' ? 'ckb' : txTl(); window.open(`https://translate.google.com/?sl=${sl}&tl=${tl}&text=${encodeURIComponent(txU.src)}&op=translate`, '_blank', 'noopener'); return; }
+  if (k === 'hist') { const x = txHist()[+v]; if (!x) return; txU.src = x.s; settings.txTl = x.tl; if (x.sl && x.sl !== 'auto' && TX_NAME[x.sl]) settings.txSl = x.sl; saveSettings(); txU.lastKey = ''; txRender(); return txRun(true); }
+  return txSavedAct(k, v, el);
+}
+function initPart25a() {
+  p11Add(TX_CSS, p11Modal('modal-tx', '🌐 وەرگێڕ', '<div id="tx-body" class="tx"></div>', true));
+  const m = $('modal-tx');
+  m.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tx]'); if (b && m.contains(b)) { e.preventDefault(); txAct(b.dataset.tx, b); return; }
+    if (e.target.id === 'tx-sheet') txAct('sheet:');
+  });
+  m.addEventListener('input', (e) => {
+    if (e.target.id === 'tx-src') { txU.src = e.target.value; txGrow(e.target); if (!txU.src || txU.src.length === 1) txPaintTools(); txRun(); }
+    if (e.target.id === 'tx-sq') { txU.sq = e.target.value; const l = m.querySelector('.tx-sheet-list'); const tmp = document.createElement('div'); tmp.innerHTML = txSheetHtml(); l.replaceWith(tmp.querySelector('.tx-sheet-list')); }
+    if (e.target.id === 'tx-q') { txU.q = e.target.value; txPaintSavedList(); }
+  });
+  m.addEventListener('change', (e) => { if (e.target.id === 'tx-photo') { txPhoto(e.target.files[0]); e.target.value = ''; } });
+  m.addEventListener('keydown', (e) => { if (e.target.id === 'tx-src' && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); txRun(true); } if (e.key === 'Escape' && txU.sheet) { e.stopPropagation(); txAct('sheet:'); } });
+  MODAL_ON_CLOSE['modal-tx'] = () => { if (txU.rec) try { txU.rec.stop(); } catch {} try { speechSynthesis.cancel(); } catch {} txU.sheet = ''; if (txU.view === 'cards') txU.view = 'saved'; };
+  // header button, smart tile, search entry
+  const bar = $('btn-open-stats');
+  if (bar) bar.insertAdjacentHTML('beforebegin', '<button id="btn-tx" class="rb" title="وەرگێڕ">🌐 <span class="hidden sm:inline">وەرگێڕ</span></button>');
+  const bt = $('btn-tx'); if (bt) bt.addEventListener('click', () => openTranslator());
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-tx" class="smart-tile"><span>🌐</span>وەرگێڕ (Google)</button>');
+  const st = $('smart-tx'); if (st) st.addEventListener('click', () => openTranslator());
+  FX.push({ id: 'tx', ic: '🌐', t: 'وەرگێڕ — Google Translate لە ناو بەرنامەکە، ١١٠ زمان، دەنگ، وێنە، پاشەکەوت', cat: 'learn', run: '#smart-tx', book: 0, kw: 'translate translator google وەرگێڕ وەرگێڕان ترجمة ئینگلیزی عەرەبی' });
+  // the dictionary's old "open Google" link now opens our translator
+  const dl = $('dict-translate-link');
+  if (dl) dl.addEventListener('click', (e) => { e.preventDefault(); const w = ($('dict-word-title') || {}).textContent || (typeof selCache !== 'undefined' && selCache ? selCache.text : ''); hideSelectionBar(); openTranslator(w); }, true);
+  try { initPart25b(); } catch (e) { console.error('initPart25b', e); }
+}
+
+/* =====================================================================
+   PART 25b — ⭐ SAVED translations that are never lost
+   Three copies: localStorage (+ in the app's backups & weekly vault),
+   IndexedDB mirror (restores itself if localStorage is wiped), and your
+   account (Firestore users/{you}/saved — private, only you can read it),
+   synced both ways across every device. Deleting leaves a tombstone so
+   the delete also reaches your other devices. Flashcards (Leitner boxes),
+   folders, search, swipe-to-delete with undo, CSV/Excel export, print.
+   ===================================================================== */
+const TX_SAVED = 'kurdish_tx_saved_v1', TX_DEF_FOLDERS = ['پەند', 'وشەی نوێ', 'ئینگلیزی'];
+const txS = { items: {}, pend: new Set(), uid: '', loaded: false, live: false, rulesMissing: false, pushT: 0, persistT: 0, lastSync: 0 };
+function txLoad() {
+  if (txS.loaded) return; txS.loaded = true;
+  try { const j = JSON.parse(localStorage.getItem(TX_SAVED) || 'null'); if (j && j.items) { txS.items = j.items; txS.pend = new Set(j.pend || []); txS.uid = j.uid || ''; txS.lastSync = j.ls || 0; } } catch {}
+  // localStorage wiped (or never written) but IndexedDB still has them → bring them back
+  sharedGet('tx-saved').then((m) => {
+    if (!m || !m.items) return;
+    let n = 0;
+    for (const [id, it] of Object.entries(m.items)) { const cur = txS.items[id]; if (!cur || (it.u || 0) > (cur.u || 0)) { txS.items[id] = it; n++; } }
+    (m.pend || []).forEach((id) => txS.pend.add(id));
+    if (n) { txPersist(true); txRefresh(); }
+  }).catch(() => {});
+}
+function txPersist(now) {
+  clearTimeout(txS.persistT);
+  const go = () => {
+    const data = { v: 1, items: txS.items, pend: [...txS.pend], uid: txS.uid, ls: txS.lastSync };
+    try { localStorage.setItem(TX_SAVED, JSON.stringify(data)); } catch (e) { console.warn('tx ls', e); }
+    sharedPut({ id: 'tx-saved', items: txS.items, pend: [...txS.pend], t: Date.now() }).catch((e) => console.warn('tx idb', e));
+  };
+  if (now) go(); else txS.persistT = setTimeout(go, 300);
+}
+function txSavedList() { txLoad(); return Object.values(txS.items).filter((x) => !x.del).sort((a, b) => (b.at || 0) - (a.at || 0)); }
+function txFindSaved(s, tl) { txLoad(); s = String(s || '').trim(); return Object.values(txS.items).find((x) => !x.del && x.s === s && x.tl === tl) || null; }
+function txFolders() { const f = new Set([...(settings.txFolders || TX_DEF_FOLDERS)]); txSavedList().forEach((x) => x.f && f.add(x.f)); return [...f]; }
+function txTouch(it) { it.u = Date.now(); txS.items[it.id] = it; txS.pend.add(it.id); txPersist(); txPushSoon(); }
+function txSaveNow(extra = {}) {
+  const s = (extra.s != null ? extra.s : txU.src).trim(), t = (extra.t != null ? extra.t : txU.out).trim();
+  if (!s || !t) return null;
+  const old = txFindSaved(s, extra.tl || txTl()); if (old) return old;
+  const it = Object.assign({ id: uid('tx'), s: s.slice(0, 2000), t: t.slice(0, 3000), sl: (txSl() === 'auto' ? txU.det || 'auto' : txSl()), tl: txTl(), f: '', at: Date.now(), lv: 0, due: Date.now() + 864e5 }, extra);
+  txTouch(it);
+  try { haptic(12); } catch {}
+  return it;
+}
+function txUnsave(id) { const it = txS.items[id]; if (!it) return; it.del = 1; txTouch(it); }
+function txCloudBadge() {
+  if (!fzCfg()) return '<em class="tx-cl off" title="بۆ پاشەکەوت لە ئەکاونت 👥 هاوڕێکان ڕێکبخە">📱 لەسەر ئەم ئامێرە</em>';
+  if (!fz.user) return '<em class="tx-cl off">📱 لەسەر ئامێرەکە · بۆ ئەکاونت بچۆ ژوورەوە</em>';
+  if (txS.rulesMissing) return '<em class="tx-cl warn">⚠️ یاساکانی Firebase نوێ بکەرەوە</em>';
+  return txS.pend.size ? '<em class="tx-cl wait">☁️ دەچێتە ئەکاونتەکەت...</em>' : '<em class="tx-cl ok">☁️ لە ئەکاونتەکەت</em>';
+}
+/* ---------------- ☁️ sync with your account (both ways) ---------------- */
+function txPushSoon(ms) { clearTimeout(txS.pushT); txS.pushT = setTimeout(txPush, ms != null ? ms : 1500); }
+let txPushing = false;
+async function txPush() {
+  if (!fz.user || !fz.L || !txS.live || txPushing || !txS.pend.size) return;
+  txPushing = true;
+  try {
+    const ids = [...txS.pend].slice(0, 400), b = fz.L.writeBatch(fz.db), ver = {};
+    ids.forEach((id) => { const it = txS.items[id]; if (it) { ver[id] = it.u; b.set(fzD('users', fzU(), 'saved', id), it); } });
+    await b.commit();
+    ids.forEach((id) => { if (!txS.items[id] || txS.items[id].u === ver[id]) txS.pend.delete(id); });   // edited meanwhile → stays queued
+    txS.rulesMissing = false; txS.lastSync = Date.now(); txPersist();
+    if (txS.pend.size) txPushSoon(300);
+  } catch (e) {
+    console.warn('tx push', e && (e.code || e.message));
+    if (/permission/i.test(String(e && (e.code || e.message)))) txS.rulesMissing = true;
+    txPushSoon(30000);
+  }
+  txPushing = false; txRefresh();
+}
+function txSyncStart() {
+  if (!fz.user || !fz.L) return;
+  txLoad();
+  if (txS.uid !== fzU()) { Object.keys(txS.items).forEach((id) => txS.pend.add(id)); txS.uid = fzU(); txPersist(); } // first time on this account: send everything up
+  fzSub('txsaved', fzC('users', fzU(), 'saved'), (s) => {
+    let ch = 0;
+    s.docs.forEach((d) => { const r = d.data(), cur = txS.items[d.id]; if (!cur || (r.u || 0) > (cur.u || 0)) { txS.items[d.id] = r; txS.pend.delete(d.id); ch++; } });
+    txS.live = true; txS.rulesMissing = false; txS.lastSync = Date.now();
+    if (ch) { txPersist(); txRefresh(); }
+    txPushSoon(200);
+  });
+  // a listener error is how missing rules show up
+  setTimeout(() => { if (!txS.live && fz.user && !fz.subs.txsaved) { txS.rulesMissing = true; txRefresh(); } }, 8000);
+}
+function txRefresh() {
+  if (!$('modal-tx') || $('modal-tx').classList.contains('hidden')) return;
+  if (txU.view === 'saved') txRender();
+  else if (txU.view === 'tr') { txPaintOut(); const b = document.querySelector('.tx-tabs b'); if (b) b.textContent = toKuDigits(txSavedList().length); }
+}
+/* ---------------- ⭐ saved list ---------------- */
+function txSavedHtml() {
+  const all = txSavedList(), fs = txFolders(), cnt = (f) => all.filter((x) => x.f === f).length, due = all.filter((x) => (x.due || 0) <= Date.now()).length, learned = all.filter((x) => (x.lv || 0) >= 4).length;
+  return `${txS.rulesMissing && fz.user ? `<div class="tx-warn">⚠️ بۆ پاشەکەوت لە ئەکاونت، یاسا نوێیەکانی Firebase دابنێ: 👥 ← ⚙️ ← ڕێکخستنی Firebase ← 📋 کۆپیکردنی یاساکان ← لە Firestore ← Rules ← Publish. تا ئەوکات هەموو شتێک لەسەر ئامێرەکە پارێزراوە.</div>` : ''}
+  <div class="tx-sbar"><input id="tx-q" class="field" placeholder="🔎 گەڕان لە ${toKuDigits(all.length)} وشە و ڕستە..." value="${escapeHtml(txU.q || '')}" autocomplete="off">${txCloudBadge()}</div>
+  <div class="tx-folds big"><button class="${!txU.fold ? 'on' : ''}" data-tx="ff:">هەموو ${toKuDigits(all.length)}</button>${fs.map((f) => `<button class="${txU.fold === f ? 'on' : ''}" data-tx="ff:${escapeHtml(f)}">${escapeHtml(f)} ${toKuDigits(cnt(f))}</button>`).join('')}</div>
+  ${all.length ? `<div class="tx-cardsbox"><div><b>🃏 کارتی فێربوون</b><small>ئەمڕۆ ${toKuDigits(due)} بۆ دووبارەکردنەوە · ${toKuDigits(learned)} فێربوویت</small><div class="tx-meter"><i style="width:${all.length ? Math.round((learned / all.length) * 100) : 0}%"></i></div></div><button class="tx-gem" data-tx="cards">${due ? 'دەستپێکردن' : 'تاقیکردنەوە'}</button></div>` : ''}
+  <div id="tx-list" class="tx-list">${txSavedRows()}</div>
+  ${all.length ? `<div class="tx-foot"><button data-tx="csv">📤 دەرهێنان (Excel)</button><button data-tx="sharelist">💌 ناردن</button><button data-tx="print">🖨️ چاپکردن</button></div><p class="tx-hint">هەر ڕیزێک بۆ لای چەپ ڕابکێشە بۆ سڕینەوە</p>` : ''}`;
+}
+function txFiltered() {
+  const q = (txU.q || '').trim().toLowerCase();
+  return txSavedList().filter((x) => (!txU.fold || x.f === txU.fold) && (!q || (x.s + ' ' + x.t + ' ' + (x.bk || '')).toLowerCase().includes(q)));
+}
+function txSavedRows() {
+  const L = txFiltered();
+  if (!L.length) return `<p class="tx-ph">${txSavedList().length ? 'هیچ نەدۆزرایەوە' : 'هێشتا هیچ شتێکت پاشەکەوت نەکردووە — لە وەرگێڕ ☆ دابگرە ⭐'}</p>`;
+  return L.slice(0, 400).map((x) => `<div class="tx-row" data-id="${x.id}"><div class="tx-row-in">
+    <div class="tx-row-t"><b dir="auto">${escapeHtml(x.t)}</b><small dir="auto">${escapeHtml(x.s)}</small>
+    <span class="tx-meta">${escapeHtml(txShort(x.sl))} → ${escapeHtml(txShort(x.tl))}${x.f ? ' · ' + escapeHtml(x.f) : ''}${x.bk ? ` · «${escapeHtml(x.bk)}» لاپەڕە ${toKuDigits(x.pg || 1)}` : ''} · ${fzAgo ? fzAgo(x.at) : ''}</span></div>
+    <div class="tx-row-b"><button data-tx="rsay:${x.id}" aria-label="گوێگرتن">🔊</button>${x.bid ? `<button data-tx="goto:${x.id}">📖 بڕۆ بۆ لاپەڕەکە</button>` : ''}<button data-tx="rmenu:${x.id}" aria-label="بەش">🏷️</button><button class="del" data-tx="del:${x.id}" aria-label="سڕینەوە">🗑️</button></div></div></div>`).join('');
+}
+function txPaintSavedList() { const l = $('tx-list'); if (l) l.innerHTML = txSavedRows(); }
+/* ---------------- 🃏 flashcards (Leitner) ---------------- */
+const TX_BOX_DAYS = [0.007, 1, 2, 4, 8, 16, 32];
+function txCardsStart() {
+  const all = txSavedList(); let due = all.filter((x) => (x.due || 0) <= Date.now());
+  if (!due.length) due = all.slice().sort((a, b) => (a.lv || 0) - (b.lv || 0)).slice(0, 10);
+  txU.cards = due.sort(() => Math.random() - 0.5).slice(0, 20).map((x) => x.id); txU.ci = 0; txU.flip = 0; txU.good = 0; txU.view = 'cards'; txRender();
+}
+function txCardsHtml() {
+  const ids = txU.cards || [];
+  if (txU.ci >= ids.length) return `<div class="tx-done"><div class="big">🎉</div><b>تەواو!</b><p>${toKuDigits(txU.good || 0)} لە ${toKuDigits(ids.length)} ـت زانی</p><button class="tx-gem" data-tx="view:saved">↩️ گەڕانەوە</button></div>`;
+  const x = txS.items[ids[txU.ci]]; if (!x) { txU.ci++; return txCardsHtml(); }
+  return `<div class="tx-cardtop"><button data-tx="view:saved">→</button><span>${toKuDigits(txU.ci + 1)} / ${toKuDigits(ids.length)}</span><div class="tx-meter"><i style="width:${Math.round((txU.ci / ids.length) * 100)}%"></i></div></div>
+  <button class="tx-card ${txU.flip ? 'flip' : ''}" data-tx="flip"><div class="tx-face front"><small>${escapeHtml(txShort(x.sl))}</small><b dir="auto">${escapeHtml(x.s)}</b><em>دەستی لێبدە بۆ بینینی وەڵام</em></div><div class="tx-face back"><small>${escapeHtml(txShort(x.tl))}</small><b dir="auto">${escapeHtml(x.t)}</b>${x.bk ? `<em>«${escapeHtml(x.bk)}»</em>` : ''}</div></button>
+  <div class="tx-cardbtns ${txU.flip ? '' : 'dim'}"><button class="no" data-tx="grade:0">😕 نەمزانی</button><button data-tx="rsay:${x.id}">🔊</button><button class="yes" data-tx="grade:1">😊 زانیم</button></div>`;
+}
+function txGrade(ok) {
+  const x = txS.items[txU.cards[txU.ci]]; if (!x) return;
+  x.lv = ok ? Math.min(6, (x.lv || 0) + 1) : 0; x.due = Date.now() + TX_BOX_DAYS[x.lv] * 864e5; txTouch(x);
+  if (ok) txU.good = (txU.good || 0) + 1;
+  txU.ci++; txU.flip = 0; txRender();
+}
+/* ---------------- 📤 export / print / share ---------------- */
+function txCsv() {
+  const q = (v) => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const rows = [['وشە / ڕستە', 'وەرگێڕان', 'لە', 'بۆ', 'بەش', 'کتێب', 'لاپەڕە', 'بەروار']].concat(txFiltered().map((x) => [x.s, x.t, txShort(x.sl), txShort(x.tl), x.f || '', x.bk || '', x.pg || '', new Date(x.at).toLocaleDateString()]));
+  downloadBlob(new Blob(['﻿' + rows.map((r) => r.map(q).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), `وەرگێڕانە-پاشەکەوتکراوەکان-${todayKey()}.csv`);
+  showToast('📤 فایلەکە دابەزی — لە Excel یان Google Sheets بیکەرەوە', 'success');
+}
+function txPrint() {
+  const L = txFiltered();
+  const html = `<!doctype html><html dir="rtl" lang="ckb"><head><meta charset="utf-8"><title>وەرگێڕانە پاشەکەوتکراوەکان</title><style>body{font-family:'Noto Naskh Arabic',Tahoma,sans-serif;margin:28px;color:#222}h1{font-size:20px;border-bottom:2px solid #b8892b;padding-bottom:6px}table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #d8cfbf;padding:6px 8px;vertical-align:top}th{background:#f4ecda}td.s{direction:auto}</style></head><body><h1>⭐ وەرگێڕانە پاشەکەوتکراوەکان · ${L.length}</h1><table><tr><th>وشە / ڕستە</th><th>وەرگێڕان</th><th>بەش</th></tr>${L.map((x) => `<tr><td class="s" dir="auto">${escapeHtml(x.s)}</td><td dir="auto">${escapeHtml(x.t)}</td><td>${escapeHtml(x.f || '')}</td></tr>`).join('')}</table></body></html>`;
+  const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px'; document.body.appendChild(f);
+  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch {} setTimeout(() => f.remove(), 60000); }, 400);
+}
+async function txShareList() {
+  const t = txFiltered().slice(0, 200).map((x) => `• ${x.s} — ${x.t}`).join('\n');
+  if (navigator.share) { try { await navigator.share({ title: 'وەرگێڕانە پاشەکەوتکراوەکانم', text: t }); return; } catch {} }
+  try { await navigator.clipboard.writeText(t); showToast('کۆپی کرا 📋 — لە هەر شوێنێک دایبنێ', 'success'); } catch {}
+}
+/* ---------------- actions for the saved side ---------------- */
+async function txSavedAct(k, v, el) {
+  if (k === 'star') {
+    const sv = txFindSaved(txU.src.trim(), txTl());
+    if (sv) { txUnsave(sv.id); showToast('☆ لە پاشەکەوتکراوەکان لابرا', 'info'); }
+    else { const bk = txU.ctx && txU.ctx.src === txU.src ? txU.ctx : {}; txSaveNow(bk.bid ? { bid: bk.bid, bk: bk.bk, pg: bk.pg } : {}); }
+    txPaintOut(); const b = document.querySelector('.tx-tabs b'); if (b) b.textContent = toKuDigits(txSavedList().length); return;
+  }
+  if (k === 'fold') { const [id, ...f] = v.split(':'), it = txS.items[id], name = f.join(':'); if (!it) return; it.f = it.f === name ? '' : name; settings.txLastFolder = it.f; saveSettings(); txTouch(it); return txU.view === 'tr' ? txPaintOut() : txRender(); }
+  if (k === 'newfold' || k === 'rmenu') {
+    const it = txS.items[v]; if (!it) return;
+    if (k === 'rmenu') { const fs = txFolders(); const n = await confirmDialog({ title: '🏷️ بەش', message: 'ناوی بەشێک بنووسە (بەشەکانی ئێستا: ' + fs.join('، ') + ')', okText: 'پاشەکەوت', input: it.f || '' }); if (n === false || n == null) return; it.f = String(n === true ? '' : n).trim().slice(0, 30); }
+    else { const n = await confirmDialog({ title: '🏷️ بەشی نوێ', message: 'ناوی بەشە نوێیەکە', okText: 'دروستکردن', input: '' }); if (!n || n === true) return; it.f = String(n).trim().slice(0, 30); settings.txFolders = [...new Set([...(settings.txFolders || TX_DEF_FOLDERS), it.f])]; }
+    settings.txLastFolder = it.f; saveSettings(); txTouch(it); return txU.view === 'tr' ? txPaintOut() : txRender();
+  }
+  if (k === 'ff') { txU.fold = v; return txRender(); }
+  if (k === 'del') return txDelete(v);
+  if (k === 'rsay') { const x = txS.items[v]; if (x) txSpeak(x.t, x.tl); return; }
+  if (k === 'goto') { const x = txS.items[v]; if (!x || !x.bid) return; closeModal('modal-tx'); try { await k17OpenAt(x.bid, x.pg || 1); } catch { showToast('ئەم کتێبە ئێستا لە کتێبخانەکەتدا نییە', 'error'); } return; }
+  if (k === 'cards') return txCardsStart();
+  if (k === 'flip') { txU.flip = txU.flip ? 0 : 1; const c = document.querySelector('.tx-card'); if (c) c.classList.toggle('flip', !!txU.flip); const b = document.querySelector('.tx-cardbtns'); if (b) b.classList.toggle('dim', !txU.flip); return; }
+  if (k === 'grade') { if (!txU.flip) { txAct('flip'); return; } return txGrade(v === '1'); }
+  if (k === 'csv') return txCsv();
+  if (k === 'print') return txPrint();
+  if (k === 'sharelist') return txShareList();
+}
+function txDelete(id) {
+  const it = txS.items[id]; if (!it) return;
+  txUnsave(id);
+  const row = document.querySelector(`.tx-row[data-id="${id}"]`); if (row) { row.classList.add('gone'); setTimeout(txPaintSavedList, 220); }
+  const b = document.querySelector('.tx-tabs b'); if (b) b.textContent = toKuDigits(txSavedList().length);
+  txToastUndo(id);
+}
+function txToastUndo(id) {
+  let el = $('tx-undo'); if (!el) { document.body.insertAdjacentHTML('beforeend', '<div id="tx-undo" class="tx-undo"></div>'); el = $('tx-undo'); }
+  el.innerHTML = `🗑️ سڕایەوە <button>↩️ گەڕاندنەوە</button>`; el.classList.add('show');
+  el.querySelector('button').onclick = () => { const it = txS.items[id]; if (it) { delete it.del; txTouch(it); } el.classList.remove('show'); txRender(); };
+  clearTimeout(txU.undoT); txU.undoT = setTimeout(() => el.classList.remove('show'), 5000);
+}
+/* swipe a row left to delete (touch + mouse) */
+function txSwipe(root) {
+  let row = null, x0 = 0, y0 = 0, dx = 0, on = false;
+  root.addEventListener('pointerdown', (e) => { const r = e.target.closest('.tx-row'); if (!r || e.target.closest('button')) return; row = r; x0 = e.clientX; y0 = e.clientY; dx = 0; on = false; });
+  root.addEventListener('pointermove', (e) => {
+    if (!row) return; const mx = e.clientX - x0, my = e.clientY - y0;
+    if (!on && Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5) { on = true; try { row.setPointerCapture(e.pointerId); } catch {} }
+    if (!on) return; dx = Math.min(0, mx); row.firstElementChild.style.transform = `translateX(${dx}px)`; row.classList.toggle('arm', dx < -90);
+  });
+  const end = () => { if (!row) return; const r = row; row = null; if (!on) return; r.firstElementChild.style.transform = ''; r.classList.remove('arm'); if (dx < -90) txDelete(r.dataset.id); };
+  root.addEventListener('pointerup', end); root.addEventListener('pointercancel', end);
+}
+/* ---------------- 📖 translate a selection inside a book ---------------- */
+function txSelTranslate() {
+  if (typeof selCache === 'undefined' || !selCache || !selCache.text) return;
+  const text = selCache.text.trim(), b = state.activeBook, pg = selCache.page || (state.bookState && state.bookState.currentPage) || 1;
+  const sl = 'auto', tl = detectLang(text) === 'ckb' ? (settings.txTl && settings.txTl !== 'ckb' ? settings.txTl : 'en') : (settings.txTl || 'ckb');
+  const pan = $('tx-selpan'); if (!pan) return;
+  pan.classList.remove('hidden'); pan.innerHTML = '<div class="tx-wait sm"><i></i><i></i><i></i></div>';
+  $('sel-dictionary-panel').classList.add('hidden');
+  txTranslate(text, sl, tl).then((r) => {
+    const ctx = { src: text, bid: b && b.id, bk: b && b.title, pg };
+    pan._ctx = { r, tl, ctx, det: r.det };
+    const sv = txFindSaved(text, tl);
+    pan.innerHTML = `<div class="tx-selres" dir="${TX_RTL.has(tl) ? 'rtl' : 'ltr'}">${escapeHtml(r.text)}</div><div class="tx-selbtns"><button data-txs="star" class="${sv ? 'on' : ''}">${sv ? '★' : '☆'}</button><button data-txs="say">🔊</button><button data-txs="copy">📋</button><span class="flex-1"></span><button data-txs="open">🌐 کردنەوە لە وەرگێڕ</button></div>`;
+  }).catch(() => { pan.innerHTML = `<p class="tx-err">⚠️ وەرگێڕان سەرکەوتوو نەبوو — ئینتەرنێت بپشکنە</p>`; });
+}
+function initPart25b() {
+  txLoad();
+  const m = $('modal-tx'); if (m) txSwipe(m);
+  // in-book: 🌐 button on the selection bar + a small result panel
+  const def = $('sel-act-define');
+  if (def) {
+    def.insertAdjacentHTML('afterend', '<button id="sel-act-tx" class="rb !min-h-0 !py-1.5" title="وەرگێڕان">🌐</button>');
+    $('sel-dictionary-panel').insertAdjacentHTML('beforebegin', '<div id="tx-selpan" class="hidden tx-selpan"></div>');
+    $('sel-act-tx').addEventListener('click', txSelTranslate);
+    $('tx-selpan').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-txs]'), pan = $('tx-selpan'); if (!b || !pan._ctx) return;
+      const { r, tl, ctx } = pan._ctx, a = b.dataset.txs;
+      if (a === 'star') { const sv = txFindSaved(ctx.src, tl); if (sv) { txUnsave(sv.id); b.textContent = '☆'; b.classList.remove('on'); } else { txSaveNow({ s: ctx.src, t: r.text, sl: r.det || 'auto', tl, bid: ctx.bid, bk: ctx.bk, pg: ctx.pg }); b.textContent = '★'; b.classList.add('on'); showToast('⭐ پاشەکەوت کرا — لەگەڵ ناوی کتێب و لاپەڕە', 'success'); } }
+      if (a === 'say') txSpeak(r.text, tl);
+      if (a === 'copy') { try { await navigator.clipboard.writeText(r.text); showToast('کۆپی کرا 📋', 'success'); } catch {} }
+      if (a === 'open') { hideSelectionBar(); txU.ctx = ctx; settings.txTl = tl; openTranslator(ctx.src); }
+    });
+    const pHide = hideSelectionBar; hideSelectionBar = function () { const p = $('tx-selpan'); if (p) { p.classList.add('hidden'); p.innerHTML = ''; p._ctx = null; } return pHide.apply(this, arguments); };
+  }
+  // account sync rides on the friends connection
+  if (typeof fzWireRest === 'function') { const pW = fzWireRest; fzWireRest = function () { const r = pW.apply(this, arguments); try { txSyncStart(); } catch (e) { console.warn('tx sync', e); } return r; }; }
+  const pU = fzUnwire; fzUnwire = function () { txS.live = false; return pU.apply(this, arguments); };
+  window.addEventListener('online', () => txPushSoon(500));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { txPersist(true); if (txS.pend.size) txPush(); } });
+  window.addEventListener('pagehide', () => txPersist(true));
+}
+const TX_CSS = `
+#modal-tx .modal-box{transition:background .3s}
+.tx{--bg:#2a1a0e;--line:#c9a24a;--acc:#d4af37;--onacc:#2a1806;--acc2:#e9c97a;--deep:#1d130a;--chip:#4c3319;--txt:#f3e2b4;--paper:#f4ead6;--ink:#2b1d10;--res:#3a2614;--rtxt:#fde7b0;--mut:#b9a27a;--ok:#86efac;--ff:inherit;position:relative;display:grid;gap:10px;grid-template-columns:minmax(0,1fr);color:var(--txt);font-family:var(--ff)}
+#modal-tx .modal-box[data-tx-theme]{background:var(--txbg,#2a1a0e)}
+#modal-tx .modal-box[data-tx-theme="gold"]{--txbg:#2a1a0e}
+#modal-tx .modal-box[data-tx-theme="paper"]{--txbg:#faf6ee;color:#3b2a17}
+#modal-tx .modal-box[data-tx-theme="dawn"]{--txbg:#fff3ec;color:#5b1f2e}
+#modal-tx .modal-box[data-tx-theme="snow"]{--txbg:#eef4fb;color:#14304d}
+#modal-tx .modal-box[data-tx-theme="manu"]{--txbg:#ead9b5;color:#2b1d10;background-image:radial-gradient(circle at 20% 10%,rgba(255,255,255,.35),transparent 40%),radial-gradient(circle at 85% 90%,rgba(120,80,30,.18),transparent 45%)}
+#modal-tx .modal-box[data-tx-theme] .modal-title,#modal-tx .modal-box[data-tx-theme] h2,#modal-tx .modal-box[data-tx-theme] h3{color:var(--txh,#f5d27a)}
+#modal-tx .modal-box[data-tx-theme="paper"]{--txh:#8a5a1f}#modal-tx .modal-box[data-tx-theme="dawn"]{--txh:#c2456a}#modal-tx .modal-box[data-tx-theme="snow"]{--txh:#2f5f93}#modal-tx .modal-box[data-tx-theme="manu"]{--txh:#8b1e1e}
+#modal-tx .modal-box[data-tx-theme="paper"] .modal-close,#modal-tx .modal-box[data-tx-theme="dawn"] .modal-close,#modal-tx .modal-box[data-tx-theme="snow"] .modal-close,#modal-tx .modal-box[data-tx-theme="manu"] .modal-close{color:var(--txh);background:rgba(0,0,0,.06)}
+.tx[data-theme="paper"]{--bg:#faf6ee;--line:#cdbf9f;--acc:#8a5a1f;--onacc:#fff8ea;--acc2:#b8892b;--deep:#efe6d3;--chip:#e6dbc4;--txt:#4a3416;--paper:#ffffff;--ink:#2b1d10;--res:#f2ead8;--rtxt:#3b2a17;--mut:#8a7556;--ok:#15803d}
+.tx[data-theme="dawn"]{--bg:#fff3ec;--line:#f3a6a0;--acc:#e8637a;--onacc:#fff;--acc2:#f6a35c;--deep:#ffe5d9;--chip:#fbd5c9;--txt:#6b2a36;--paper:#ffffff;--ink:#4a1f28;--res:#ffe9e2;--rtxt:#5b1f2e;--mut:#a5606d;--ok:#15803d}
+.tx[data-theme="snow"]{--bg:#eef4fb;--line:#9db7d5;--acc:#2f5f93;--onacc:#fff;--acc2:#8fb3d9;--deep:#dde8f4;--chip:#d2e1f1;--txt:#1e3a5f;--paper:#ffffff;--ink:#16324f;--res:#e4edf8;--rtxt:#14304d;--mut:#5b7a9c;--ok:#0f766e}
+.tx[data-theme="manu"]{--bg:#ead9b5;--line:#9c7b45;--acc:#8b1e1e;--onacc:#f8e9c9;--acc2:#3b2a17;--deep:#e0cba0;--chip:#d9c193;--txt:#3b2a17;--paper:#f3e6c8;--ink:#2b1d10;--res:#f1e1bd;--rtxt:#2b1d10;--mut:#7a5c2e;--ok:#3f6212;--ff:Georgia,'Noto Naskh Arabic',serif}
+#tx-view{display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.tx-band{height:9px;margin:-6px -2px 0;border-radius:6px;display:none}
+.tx[data-theme="dawn"] .tx-band,.tx[data-theme="snow"] .tx-band{display:block;background:linear-gradient(135deg,transparent 33%,var(--acc) 33% 50%,transparent 50%) 0 0/14px 9px,linear-gradient(225deg,transparent 33%,var(--acc2) 33% 50%,transparent 50%) 7px 0/14px 9px}
+.tx[data-theme="snow"]::after{content:'❄ ❅ ❆';position:absolute;top:-2px;left:110px;font-size:11px;letter-spacing:10px;color:#9db7d5;pointer-events:none}
+.tx[data-theme="manu"] .tx-band{display:block;height:6px;background:repeating-linear-gradient(90deg,#9c7b45 0 18px,transparent 18px 26px);opacity:.5}
+.tx-seal{position:absolute;left:4px;bottom:-4px;width:44px;height:44px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#b33a3a,#7a1414 70%);box-shadow:0 3px 8px rgba(80,10,10,.45),inset 0 0 0 4px rgba(255,200,180,.15);color:#f3c9a8;font:700 19px Georgia,serif;display:grid;place-items:center;pointer-events:none;transform:rotate(-12deg);z-index:2}
+.tx-top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tx-tabs{display:flex;gap:3px;padding:3px;border-radius:999px;background:var(--deep);border:1px solid var(--line);flex:1;min-width:0}
+.tx-tabs button{flex:1;padding:7px 8px;border-radius:999px;font-size:13px;font-weight:700;color:var(--txt);white-space:nowrap}.tx-tabs button.on{background:var(--acc);color:var(--onacc)}
+.tx-tabs b{display:inline-block;min-width:18px;padding:0 5px;margin-inline-start:3px;border-radius:99px;background:rgba(0,0,0,.18);font-size:11px}
+.tx-themes{display:flex;gap:6px;padding:4px 6px;border-radius:999px;background:var(--deep);border:1px solid var(--line)}
+.tx-dot{width:22px;height:22px;border-radius:50%;border:2px solid rgba(0,0,0,.15);position:relative}.tx-dot.on{outline:2px solid var(--acc);outline-offset:2px}
+.d-gold{background:linear-gradient(135deg,#2a1a0e 50%,#d4af37 50%)}.d-paper{background:linear-gradient(135deg,#faf6ee 50%,#8a5a1f 50%)}.d-dawn{background:linear-gradient(135deg,#fff3ec 50%,#e8637a 50%)}.d-snow{background:linear-gradient(135deg,#eef4fb 50%,#2f5f93 50%)}.d-manu{background:linear-gradient(135deg,#ead9b5 50%,#8b1e1e 50%)}
+.tx-langbar{display:flex;align-items:center;gap:6px;padding:5px;border-radius:999px;background:var(--deep);border:1px solid var(--line)}
+.tx-lang{flex:1;min-width:0;padding:9px 10px;border-radius:999px;background:var(--chip);color:var(--txt);font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tx-lang small{font-weight:400;opacity:.75;font-size:11px}
+.tx-swap{width:42px;height:42px;flex:none;border-radius:50%;background:var(--acc);color:var(--onacc);font-size:20px;font-weight:800;transition:transform .3s}.tx-swap:active{transform:rotate(180deg)}
+.tx-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.tx-chips::-webkit-scrollbar{display:none}
+.tx-chips button{flex:none;padding:5px 12px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12.5px;font-weight:600}.tx-chips button.on{background:var(--acc);color:var(--onacc)}.tx-chips .more{background:transparent;border:1px dashed var(--line)}
+.tx-src-wrap{position:relative;border-radius:16px;background:var(--paper);box-shadow:inset 0 0 0 1px var(--line)}
+.tx-src{width:100%;min-height:96px;max-height:260px;resize:none;border:0;outline:none;background:transparent;color:var(--ink);font:500 17px/1.7 var(--ff,inherit);padding:12px 14px 4px;unicode-bidi:plaintext}
+.tx-src::placeholder{color:var(--mut)}.tx-count{position:absolute;bottom:17px;left:50%;transform:translateX(-50%);font-size:10.5px;color:var(--mut);pointer-events:none}
+.tx-tools{display:flex;align-items:center;gap:4px;padding:4px 8px 8px}.tx-tools button,.tx-tool{width:38px;height:34px;border-radius:12px;display:grid;place-items:center;font-size:16px;background:rgba(0,0,0,.05);color:var(--ink);cursor:pointer}.tx-tools .rec{background:#ef4444;color:#fff;animation:fzPulse 1s infinite}
+.tx-out{min-height:110px;border-radius:16px;background:var(--res);box-shadow:inset 0 0 0 1px var(--acc);padding:12px 14px;display:grid;gap:8px;align-content:start}
+.tx-res{font-size:19px;line-height:1.75;color:var(--rtxt);white-space:pre-wrap;word-break:break-word;unicode-bidi:plaintext;transition:opacity .2s}.tx-res.busy{opacity:.45}
+.tx-via{font-size:11px;color:var(--mut)}.tx-ph{text-align:center;color:var(--mut);font-size:13px;padding:16px 4px}.tx-err{color:#f87171;font-size:13px;line-height:1.7}
+.tx[data-theme="paper"] .tx-err,.tx[data-theme="dawn"] .tx-err,.tx[data-theme="snow"] .tx-err,.tx[data-theme="manu"] .tx-err{color:#b91c1c}
+.tx-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.tx-acts button{padding:6px 11px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12.5px;font-weight:600}
+.tx-star{width:44px;height:44px;padding:0!important;font-size:22px!important;background:var(--acc)!important;color:var(--onacc)!important;transition:transform .2s}.tx-star.on{animation:txPop .35s}@keyframes txPop{50%{transform:scale(1.25)}}
+.tx-gem{padding:7px 13px;border-radius:99px;background:var(--acc2)!important;color:var(--onacc)!important;font-weight:700;font-size:12.5px}
+.tx[data-theme="manu"] .tx-gem{color:#f3e2b4!important}.tx-g{width:32px;height:32px;padding:0!important;font:800 14px Arial,sans-serif!important;color:#4285f4!important;background:#fff!important;box-shadow:0 0 0 1px rgba(0,0,0,.12)}
+.tx-saved-note{display:grid;gap:6px;padding:8px 10px;border-radius:12px;background:var(--deep);font-size:12.5px;color:var(--ok)}
+.tx-folds{display:flex;gap:5px;flex-wrap:wrap;align-items:center;color:var(--txt);font-size:12px}.tx-folds button{padding:4px 11px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12px;font-weight:600}.tx-folds button.on{background:var(--acc);color:var(--onacc)}.tx-folds .new{background:transparent;border:1px dashed var(--line)}
+.tx-folds.big{overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}.tx-folds.big button{flex:none;padding:6px 13px;font-size:12.5px}
+.tx-cl{font-style:normal;font-size:11.5px;padding:2px 8px;border-radius:99px;background:rgba(0,0,0,.12);white-space:nowrap}.tx-cl.ok{color:var(--ok)}.tx-cl.warn{color:#f59e0b}.tx-cl.off{opacity:.8}
+.tx-wait{display:flex;gap:6px;justify-content:center;padding:26px 0}.tx-wait i{width:9px;height:9px;border-radius:50%;background:var(--acc);animation:txDot 1s infinite}.tx-wait i:nth-child(2){animation-delay:.15s}.tx-wait i:nth-child(3){animation-delay:.3s}.tx-wait.sm{padding:8px 0}
+@keyframes txDot{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-5px)}}
+.tx-hist{display:grid;gap:5px}.tx-h{font-size:12px;color:var(--acc);font-weight:700}
+.tx-hrow{display:flex;gap:6px;align-items:center;padding:7px 10px;border-radius:11px;background:var(--deep);font-size:12.5px;color:var(--txt);text-align:start;min-width:0}.tx-hrow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1}.tx-hrow .arr{flex:none;opacity:.6}.tx-hrow i{color:var(--acc);font-style:normal}
+.tx-sheet.hidden{display:none}
+.tx-sheet{position:absolute;inset:-6px;z-index:5;background:rgba(0,0,0,.35);border-radius:16px;display:grid;align-items:start}
+.tx-sheet-box{margin:6px;border-radius:16px;background:var(--bg);box-shadow:0 12px 40px rgba(0,0,0,.45),inset 0 0 0 1px var(--line);padding:10px;display:grid;gap:8px;max-height:min(70vh,560px);grid-template-rows:auto auto minmax(0,1fr)}
+.tx-sheet-head{display:flex;justify-content:space-between;align-items:center;color:var(--acc)}.tx-sheet-head button{font-size:16px;color:var(--txt)}
+.tx-sheet-list{overflow-y:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px;align-content:start;-webkit-overflow-scrolling:touch}
+.tx-sheet-list button{text-align:start;padding:9px 11px;border-radius:10px;background:var(--deep);color:var(--txt);font-size:13px}.tx-sheet-list button.on{background:var(--acc);color:var(--onacc);font-weight:700}
+.tx-sh-h{grid-column:1/-1;font-size:11px;color:var(--mut);padding:4px 2px 0}
+.tx-sbar{display:flex;gap:6px;align-items:center}.tx-sbar .field{flex:1;min-width:0}
+.tx-warn{font-size:12px;line-height:1.7;padding:8px 10px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45)}
+.tx-cardsbox{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:var(--deep);border:1px solid var(--line)}.tx-cardsbox>div{flex:1;min-width:0;display:grid;gap:4px}.tx-cardsbox small{font-size:11.5px;color:var(--mut)}
+.tx-meter{height:6px;border-radius:99px;background:rgba(0,0,0,.18);overflow:hidden;flex:1}.tx-meter i{display:block;height:100%;background:var(--acc);border-radius:99px}
+.tx-list{display:grid;gap:6px}
+.tx-row{position:relative;border-radius:14px;overflow:hidden;background:#dc2626;transition:opacity .2s,max-height .25s;touch-action:pan-y}
+.tx-row::after{content:'🗑️';position:absolute;left:18px;top:50%;transform:translateY(-50%);font-size:18px;opacity:.5;z-index:0}.tx-row.arm::after{opacity:1}.tx-row.gone{opacity:0}
+.tx-row-in{position:relative;z-index:1;display:grid;gap:6px;padding:10px 12px;background:var(--res);transition:transform .2s}
+.tx-row-t b{display:block;font-size:15.5px;color:var(--rtxt);line-height:1.6;unicode-bidi:plaintext}.tx-row-t small{display:block;font-size:12.5px;color:var(--txt);opacity:.85;unicode-bidi:plaintext}
+.tx-meta{display:block;font-size:10.5px;color:var(--mut);margin-top:2px}
+.tx-row-b{display:flex;gap:5px;flex-wrap:wrap}.tx-row-b button{padding:3px 10px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12px}
+.tx-foot{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}.tx-foot button{padding:9px 14px;border-radius:99px;background:var(--chip);color:var(--txt);font-weight:600;font-size:13px}
+.tx-hint{text-align:center;font-size:11px;color:var(--mut)}
+.tx-cardtop{display:flex;align-items:center;gap:10px;font-size:13px}.tx-cardtop button{width:34px;height:34px;border-radius:12px;background:var(--chip);color:var(--txt)}
+.tx-card{position:relative;height:min(46vh,320px);perspective:1100px;width:100%}
+.tx-face{position:absolute;inset:0;border-radius:22px;display:grid;place-content:center;gap:12px;padding:22px;text-align:center;backface-visibility:hidden;-webkit-backface-visibility:hidden;transition:transform .55s cubic-bezier(.2,.8,.2,1);box-shadow:0 14px 34px rgba(0,0,0,.3)}
+.tx-face.front{background:var(--paper);color:var(--ink)}.tx-face.back{background:var(--acc);color:var(--onacc);transform:rotateY(180deg)}
+.tx-card.flip .front{transform:rotateY(-180deg)}.tx-card.flip .back{transform:rotateY(0)}
+.tx-face b{font-size:clamp(20px,4.6vw,30px);line-height:1.5;unicode-bidi:plaintext}.tx-face small{font-size:12px;opacity:.7}.tx-face em{font-style:normal;font-size:11.5px;opacity:.6}
+.tx-cardbtns{display:flex;gap:8px;justify-content:center;transition:opacity .2s}.tx-cardbtns.dim{opacity:.45}.tx-cardbtns button{padding:11px 18px;border-radius:99px;font-weight:700;background:var(--chip);color:var(--txt)}.tx-cardbtns .no{background:#ef4444;color:#fff}.tx-cardbtns .yes{background:#16a34a;color:#fff}
+.tx-done{display:grid;justify-items:center;gap:8px;padding:30px 10px;text-align:center}.tx-done .big{font-size:52px}
+.tx-undo{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,140%);z-index:9800;background:#1c1208;color:#fde7b0;border:1px solid #c9a24a;border-radius:99px;padding:8px 10px 8px 16px;display:flex;gap:10px;align-items:center;font-size:13px;box-shadow:0 10px 30px rgba(0,0,0,.5);transition:transform .25s}.tx-undo.show{transform:translate(-50%,0)}
+.tx-undo button{padding:5px 12px;border-radius:99px;background:#d4af37;color:#2a1806;font-weight:700}
+.tx-selpan{margin-top:8px;padding:8px 10px;border-radius:14px;background:rgba(20,12,6,.75);border:1px solid rgba(212,175,55,.45)}
+.tx-selres{font-size:15px;line-height:1.7;color:#fde7b0;unicode-bidi:plaintext;max-height:30vh;overflow:auto}
+.tx-selbtns{display:flex;gap:5px;align-items:center;margin-top:6px}.tx-selbtns button{padding:4px 10px;border-radius:99px;background:rgba(212,175,55,.18);color:#fde7b0;font-size:12px}.tx-selbtns button.on,.tx-selbtns [data-txs="star"]{background:#d4af37;color:#2a1806;font-size:15px}
+@media (max-width:520px){.tx-themes{order:-1;margin-inline-start:auto}.tx-top{gap:6px}.tx-res{font-size:17px}.tx-sheet-list{grid-template-columns:1fr 1fr}}
+`;
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
 else boot();
