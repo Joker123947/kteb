@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 14:21';
+    window.__APP_BUILD__ = '2026-12-01 16:09';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -490,7 +490,7 @@
   #ku-caption span { transition: color .12s, text-shadow .12s; }
   #ku-caption span.on { color: #fff7d6; text-shadow: 0 0 14px rgba(250,204,21,.65); }
   #ku-caption .ku-dots { animation: aiSh 1s infinite; }
-  #ocr-engine .chip.on { background: rgba(212,175,55,.85); color: #1c1006; }
+  #ocr-engine .chip.on, #ocr-mode .chip.on { background: rgba(212,175,55,.85); color: #1c1006; }
 
   /* ===== smart tools / bilingual / room / tree / read-along ===== */
   .smart-tile { display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 6px; border-radius:16px; background:rgba(30,18,10,.7); border:1px solid rgba(212,175,55,.25); font-size:12px; font-weight:700; color:#fde68a; transition:transform .15s, background .15s; }
@@ -1513,6 +1513,14 @@
         <button data-ocr-engine="gemini" class="chip !py-2">🤖 Gemini (باشترین بۆ کوردی)</button>
       </div>
       <p id="ocr-engine-note" class="text-[11px] text-amber-200/65 leading-relaxed"></p>
+      <div id="ocr-mode-box" class="space-y-1.5 pt-1">
+        <div id="ocr-mode" class="grid grid-cols-2 gap-2">
+          <button data-ocr-mode="fast" class="chip !py-2">⚡ خێرا</button>
+          <button data-ocr-mode="careful" class="chip !py-2">🎯 ورد (بۆ لاپەڕەی ناڕوون)</button>
+        </div>
+        <p id="ocr-mode-note" class="text-[11px] text-amber-200/65 leading-relaxed"></p>
+        <button id="btn-ocr-careful" class="rb w-full !py-2 text-xs">🔁 لاپەڕەی ئێستا دووبارە بە وردی بخوێنەوە</button>
+      </div>
     </div>
     <div class="space-y-2">
       <label class="text-xs text-amber-200/80">زمانی کتێبەکە:</label>
@@ -8192,7 +8200,7 @@ function openOcrModal() {
   if (!sel.options.length) sel.innerHTML = Object.entries(OCR_LANGS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
   sel.value = settings.ocrLang || 'ckb';
   openModal('modal-ocr');
-  updateOcrUI();
+  updateOcrUI(); if (typeof syncOcrEngineUI === 'function') syncOcrEngineUI();
   looksScanned(doc).then((sc) => { $('ocr-status-line').innerHTML = ocrStatusText() + (sc ? '<br><b class="text-gold-300">ئەم کتێبە سکانکراوە دیارە (دەقی تێدا نییە). OCR پێشنیار دەکرێت.</b>' : ''); });
 }
 function ocrStatusText() {
@@ -8251,7 +8259,7 @@ async function runOcr() {
     if (!busy.size || !useGemini()) return;
     const ps = [...busy.keys()].sort((a, b) => a - b), sec = Math.round((Date.now() - Math.min(...busy.values())) / 1000);
     const per = ocrJob.done ? (Date.now() - t0) / ocrJob.done : 0, left = per ? Math.round((per * (ocrJob.total - ocrJob.done)) / 60000) : 0;
-    $('ocr-prog-detail').textContent = `🤖 Gemini لاپەڕە ${ps.join('، ')} دەخوێنێتەوە... (${toKuDigits(sec)} چرکە)` + (left ? ` · نزیکەی ${toKuDigits(left)} خولەکی ماوە` : '');
+    $('ocr-prog-detail').textContent = `${settings.ocrMode === 'careful' ? '🎯' : '🤖'} Gemini لاپەڕە ${ps.join('، ')} ${settings.ocrMode === 'careful' ? 'بە وردی ' : ''}دەخوێنێتەوە... (${toKuDigits(sec)} چرکە)` + (left ? ` · نزیکەی ${toKuDigits(left)} خولەکی ماوە` : '');
   };
   const tick = setInterval(showBusy, 1000);
   let fatal = null;
@@ -8260,7 +8268,7 @@ async function runOcr() {
       if (ocrJob.cancel || state.activeBook !== book || fatal) return;
       busy.set(p, Date.now()); showBusy();
       try {
-        const rec = useGemini() ? await geminiOcrPage(p, showBusy) : await ocrOnePage(p, settings.ocrLang, (m) => {
+        const rec = useGemini() ? await geminiOcrPage(p, showBusy, undefined, { careful: settings.ocrMode === 'careful' }) : await ocrOnePage(p, settings.ocrLang, (m) => {
           if (m && m.status) $('ocr-prog-detail').textContent = /loading|initializ/i.test(m.status) ? `داگرتنی مۆدێل: ${Math.round((m.progress || 0) * 100)}%` : `لاپەڕە ${p}: ${Math.round((m.progress || 0) * 100)}%`;
         });
         busy.delete(p);
@@ -8286,7 +8294,7 @@ async function runOcr() {
   };
   try {
     // Gemini: 3 pages at the same time (much faster); Tesseract: one by one (it already uses the whole CPU)
-    const queue = pages.slice(), lanes = useGemini() ? Math.max(1, Math.min(3, settings.ocrLanes || 3)) : 1;
+    const queue = pages.slice(), lanes = useGemini() ? Math.max(1, Math.min(settings.ocrMode === 'careful' ? 2 : 3, settings.ocrLanes || 3)) : 1;
     await Promise.all(Array.from({ length: lanes }, async (_, i) => {
       if (i) await sleep(i * 700);
       while (queue.length && !ocrJob.cancel && !fatal && state.activeBook === book) await doPage(queue.shift());
@@ -9158,11 +9166,12 @@ ${text}` });
    ===================================================================== */
 /** a page may never hang the whole book: after 75 s that request is cancelled for real (no quota spent on
     hidden retries) and the page is tried again */
-function ocrAi(o, p) {
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), window.__OCR_TIMEOUT__ || 75000);
+function ocrAi(o, p, ms) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), window.__OCR_TIMEOUT__ || ms || 75000);
   return aiCall(Object.assign({}, o, { signal: ac.signal, cacheOk: true })).catch((e) => { if (ac.signal.aborted) throw Object.assign(new Error('page ' + p + ' timeout'), { status: 'timeout' }); throw e; }).finally(() => clearTimeout(t));
 }
-async function geminiOcrPage(pageNum, onStatus, translateTo) {
+async function geminiOcrPage(pageNum, onStatus, translateTo, opt = {}) {
+  const careful = opt.careful != null ? !!opt.careful : settings.ocrMode === 'careful', okind = careful ? 'ocrdeep' : 'ocr', tmo = careful ? 180000 : 75000;
   const book = state.activeBook;
   const inner = book.pdfDoc.inner || book.pdfDoc;
   const page = await inner.getPage(pageNum);
@@ -9179,17 +9188,17 @@ async function geminiOcrPage(pageNum, onStatus, translateTo) {
   if (onStatus) onStatus({ status: 'gemini', progress: 0.3 });
   const langHint = translateTo ? 'its own language (detect it: it may be Sorani Kurdish, Arabic, Persian, English or another language)' : ({ ckb: 'Central Kurdish (Sorani) in Kurdish-Arabic script', ara: 'Arabic', fas: 'Persian', kmr: 'Kurmanji Kurdish (Latin script)', eng: 'English', mix: 'Sorani Kurdish mixed with English' }[settings.ocrLang] || 'the page language');
   const trName = translateTo ? ({ ckb: 'natural Central Kurdish (Sorani)', en: 'natural English', ar: 'Modern Standard Arabic' }[translateTo] || translateTo) : '';
-  const r = await ocrAi({ kind: 'ocr', json: true, parts: [
+  const r = await ocrAi({ kind: okind, json: true, fresh: !!opt.fresh, parts: [
     { inlineData: { mimeType: 'image/jpeg', data: b64 } },
     { text:
 `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, line by line, in reading order (include headings and the page number).
-For Sorani use the correct Kurdish letters (ێ ۆ ڕ ڵ ە ی ک گ ڤ) exactly as printed; do not "correct" or translate anything.
+For Sorani use the correct Kurdish letters (ێ ۆ ڕ ڵ ە ی ک گ ڤ) exactly as printed; do not "correct" or translate anything.${careful ? ' Work slowly and carefully: look at every word twice, especially small marks (ڕ ڵ ێ ۆ), blurred or faded letters, footnotes and words broken across lines.' : ''}
 Return JSON: {"lines":[{"text":"...","box_2d":[ymin,xmin,ymax,xmax]}]${translateTo ? ',"translation":"..."' : ''}} — one entry per printed line, box_2d normalized to 0-1000 for the whole image.${translateTo ? `
 Also put in "translation" a faithful, beautiful translation of the whole page into ${trName}, keeping paragraphs separated by a blank line and headings on their own line.` : ''}` }
-  ], system: 'You are a precise OCR engine and literary translator for Kurdish, Arabic, Persian and English books. Output only the requested JSON.' }, pageNum).catch(async (e) => {
+  ], system: 'You are a precise OCR engine and literary translator for Kurdish, Arabic, Persian and English books. Output only the requested JSON.' }, pageNum, tmo).catch(async (e) => {
     if (!/bad JSON/i.test((e && e.message) || '')) throw e;
     console.warn('ocr json → plain text retry', pageNum);
-    const txt = String(await ocrAi({ kind: 'ocr', fresh: true, parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, one printed line per output line, in reading order. For Sorani use the correct Kurdish letters exactly as printed. Output ONLY the text, nothing else.${translateTo ? `\nThen write a line with exactly ===TR=== and after it a faithful translation of the whole page into ${trName}.` : ''}` }], system: 'You are a precise OCR engine. Output only the page text.' }, pageNum));
+    const txt = String(await ocrAi({ kind: okind, fresh: true, parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, one printed line per output line, in reading order. For Sorani use the correct Kurdish letters exactly as printed. Output ONLY the text, nothing else.${translateTo ? `\nThen write a line with exactly ===TR=== and after it a faithful translation of the whole page into ${trName}.` : ''}` }], system: 'You are a precise OCR engine. Output only the page text.' }, pageNum, tmo));
     const [body, tr] = txt.split(/^\s*===TR===\s*$/m);
     return { lines: String(body || '').split('\n').map((x) => ({ text: x })).filter((x) => x.text.trim()), translation: tr || '' };
   });
@@ -9326,11 +9335,36 @@ function initAiFeatures() {
     if (c.dataset.ocrEngine === 'gemini' && !aiKey()) { closeModal('modal-ocr'); aiRequireKey(); return; }
     settings.ocrEngine = c.dataset.ocrEngine; saveSettings(); syncOcrEngineUI();
   });
+  $('ocr-mode').addEventListener('click', (e) => { const c = e.target.closest('[data-ocr-mode]'); if (!c) return; settings.ocrMode = c.dataset.ocrMode; saveSettings(); syncOcrEngineUI(); });
+  $('btn-ocr-careful').addEventListener('click', () => ocrRereadCareful());
   syncOcrEngineUI();
+}
+/** 🔁 the page(s) on screen, read again with full care (replaces what was there) */
+async function ocrRereadCareful() {
+  const doc = ocrDoc(), book = state.activeBook; if (!doc || ocrJob.active) return;
+  if (!aiKey()) { closeModal('modal-ocr'); aiRequireKey(); return; }
+  const pages = visiblePages().filter((p) => p <= totalPages()), btn = $('btn-ocr-careful');
+  btn.disabled = true; const t0 = Date.now(), tk = setInterval(() => { btn.textContent = `🎯 بە وردی دەخوێندرێتەوە... (${toKuDigits(Math.round((Date.now() - t0) / 1000))} چرکە)`; }, 1000);
+  let n = 0;
+  try {
+    for (const p of pages) {
+      const rec = await geminiOcrPage(p, null, undefined, { careful: true, fresh: true });
+      if (state.activeBook !== book) return;
+      doc.ocr.pages[p] = rec; n++;
+    }
+    await saveOcrData(book.id, doc.ocr); refreshTextLayers(); updateOcrUI();
+    showToast(`🎯 لاپەڕە ${pages.join(' و ')} بە وردی دووبارە خوێندرایەوە`, 'success');
+  } catch (e) { showToast(e && e.status === 'timeout' ? '⏳ Gemini وەڵامی نەدایەوە — کەمێکی تر هەوڵ بدەرەوە' : aiFriendlyError(e), 'error'); if (n) { await saveOcrData(book.id, doc.ocr); refreshTextLayers(); } }
+  finally { clearInterval(tk); btn.disabled = false; syncOcrEngineUI(); }
 }
 function syncOcrEngineUI() {
   const eng = settings.ocrEngine === 'gemini' && aiKey() ? 'gemini' : 'tesseract';
   document.querySelectorAll('[data-ocr-engine]').forEach((c) => c.classList.toggle('on', c.dataset.ocrEngine === eng));
+  const md = settings.ocrMode === 'careful' ? 'careful' : 'fast';
+  document.querySelectorAll('[data-ocr-mode]').forEach((c) => c.classList.toggle('on', c.dataset.ocrMode === md));
+  const mb = $('ocr-mode-box'); if (mb) mb.classList.toggle('hidden', eng !== 'gemini');
+  const mn = $('ocr-mode-note'); if (mn) mn.textContent = md === 'careful' ? 'Gemini بە تەواوی بیر دەکاتەوە و هەر وشەیەک دوو جار دەپشکنێت. خاوترە (٢ لاپەڕە پێکەوە)، بەڵام بۆ وێنەی ناڕوون، پیتی بچووک و کاغەزی کۆن باشترە.' : 'خێرا: ٣ لاپەڕە پێکەوە. بۆ زۆربەی کتێبە چاپکراوەکان بەسە.';
+  const cb = $('btn-ocr-careful'); if (cb && !cb.disabled) { cb.textContent = '🔁 لاپەڕەی ئێستا دووبارە بە وردی بخوێنەوە'; cb.classList.toggle('hidden', eng !== 'gemini' || !state.activeBook); }
   const note = $('ocr-engine-note');
   if (note) note.textContent = eng === 'gemini'
     ? 'Gemini پیتە کوردییەکان (ێ ۆ ڕ ڵ ە) زۆر باشتر دەناسێتەوە. ئینتەرنێتی پێویستە و وێنەی لاپەڕەکان دەنێردرێت بۆ Google.'
