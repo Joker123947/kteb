@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 16:09';
+    window.__APP_BUILD__ = '2026-12-01 19:29';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -28384,7 +28384,7 @@ function fzOnAuth(u) {
 }
 function fzSub(key, ref, fn) {
   if (fz.subs[key]) { try { fz.subs[key](); } catch {} }
-  fz.subs[key] = fz.L.onSnapshot(ref, (s) => { try { fn(s); } catch (e) { console.error('fz ' + key, e); } }, (e) => { console.warn('fz sub ' + key, e && (e.code || e.message)); delete fz.subs[key]; if (key.startsWith('fu:')) { const f = fz.friends[key.slice(3)]; if (f) f.u = f.u || null; } });
+  fz.subs[key] = fz.L.onSnapshot(ref, (s) => { try { fn(s); } catch (e) { console.error('fz ' + key, e); } }, (e) => { console.warn('fz sub ' + key, e && (e.code || e.message)); (fz.subErr = fz.subErr || {})[key] = String((e && (e.code || e.message)) || e); delete fz.subs[key]; if (key.startsWith('fu:')) { const f = fz.friends[key.slice(3)]; if (f) f.u = f.u || null; } });
 }
 function fzUnsub(key) { if (fz.subs[key]) { try { fz.subs[key](); } catch {} delete fz.subs[key]; } }
 function fzUnwire() {
@@ -29947,7 +29947,7 @@ function txPersist(now) {
 function txSavedList() { txLoad(); return Object.values(txS.items).filter((x) => !x.del).sort((a, b) => (b.at || 0) - (a.at || 0)); }
 function txFindSaved(s, tl) { txLoad(); s = String(s || '').trim(); return Object.values(txS.items).find((x) => !x.del && x.s === s && x.tl === tl) || null; }
 function txFolders() { const f = new Set([...(settings.txFolders || TX_DEF_FOLDERS)]); txSavedList().forEach((x) => x.f && f.add(x.f)); return [...f]; }
-function txTouch(it) { it.u = Date.now(); txS.items[it.id] = it; txS.pend.add(it.id); txPersist(); txPushSoon(); }
+function txTouch(it) { it.u = Date.now(); txS.items[it.id] = it; txS.pend.add(it.id); txPersist(true); txPushSoon(); }
 function txSaveNow(extra = {}) {
   const s = (extra.s != null ? extra.s : txU.src).trim(), t = (extra.t != null ? extra.t : txU.out).trim();
   if (!s || !t) return null;
@@ -29975,11 +29975,12 @@ async function txPush() {
     ids.forEach((id) => { const it = txS.items[id]; if (it) { ver[id] = it.u; b.set(fzD('users', fzU(), 'saved', id), it); } });
     await b.commit();
     ids.forEach((id) => { if (!txS.items[id] || txS.items[id].u === ver[id]) txS.pend.delete(id); });   // edited meanwhile → stays queued
-    txS.rulesMissing = false; txS.lastSync = Date.now(); txPersist();
+    txS.rulesMissing = false; txS.lastErr = ''; txS.lastSync = Date.now(); txPersist();
     if (txS.pend.size) txPushSoon(300);
   } catch (e) {
     console.warn('tx push', e && (e.code || e.message));
-    if (/permission/i.test(String(e && (e.code || e.message)))) txS.rulesMissing = true;
+    txS.lastErr = String((e && (e.code || e.message)) || e);
+    if (/permission/i.test(txS.lastErr)) txS.rulesMissing = true;
     txPushSoon(30000);
   }
   txPushing = false; txRefresh();
@@ -29995,8 +29996,14 @@ function txSyncStart() {
     if (ch) { txPersist(); txRefresh(); }
     txPushSoon(200);
   });
-  // a listener error is how missing rules show up
-  setTimeout(() => { if (!txS.live && fz.user && !fz.subs.txsaved) { txS.rulesMissing = true; txRefresh(); } }, 8000);
+  // a listener error: remember the real reason, keep retrying (network blips, rules published later…)
+  clearTimeout(txS.retryT);
+  txS.retryT = setTimeout(() => {
+    if (txS.live || !fz.user || fz.subs.txsaved) return;
+    const er = (fz.subErr || {}).txsaved || ''; txS.lastErr = er || txS.lastErr;
+    txS.rulesMissing = /permission/i.test(er); txRefresh();
+    if (!document.hidden) txSyncStart();
+  }, txS.live ? 0 : 8000);
 }
 function txRefresh() {
   if (!$('modal-tx') || $('modal-tx').classList.contains('hidden')) return;
@@ -30006,7 +30013,9 @@ function txRefresh() {
 /* ---------------- ⭐ saved list ---------------- */
 function txSavedHtml() {
   const all = txSavedList(), fs = txFolders(), cnt = (f) => all.filter((x) => x.f === f).length, due = all.filter((x) => (x.due || 0) <= Date.now()).length, learned = all.filter((x) => (x.lv || 0) >= 4).length;
-  return `${txS.rulesMissing && fz.user ? `<div class="tx-warn">⚠️ بۆ پاشەکەوت لە ئەکاونت، یاسا نوێیەکانی Firebase دابنێ: 👥 ← ⚙️ ← ڕێکخستنی Firebase ← 📋 کۆپیکردنی یاساکان ← لە Firestore ← Rules ← Publish. تا ئەوکات هەموو شتێک لەسەر ئامێرەکە پارێزراوە.</div>` : ''}
+  const badSync = fz.user && (txS.rulesMissing || txS.lastErr);
+  return `${badSync ? `<div class="tx-warn">⚠️ پاشەکەوتەکان ناچنە ئەکاونتەکەت${txS.lastErr ? ` <code dir="ltr">${escapeHtml(txS.lastErr.slice(0, 80))}</code>` : ''}. هەموو شتێک لەسەر ئامێرەکە پارێزراوە.<div class="tx-warn-btns"><button data-tx="diag">🔍 پشکنین</button><button data-tx="resync">🔄 دووبارە هەوڵ بدەرەوە</button></div></div>` : ''}
+  ${txU.diag ? `<div class="tx-diag">${txU.diag}</div>` : ''}
   <div class="tx-sbar"><input id="tx-q" class="field" placeholder="🔎 گەڕان لە ${toKuDigits(all.length)} وشە و ڕستە..." value="${escapeHtml(txU.q || '')}" autocomplete="off">${txCloudBadge()}</div>
   <div class="tx-folds big"><button class="${!txU.fold ? 'on' : ''}" data-tx="ff:">هەموو ${toKuDigits(all.length)}</button>${fs.map((f) => `<button class="${txU.fold === f ? 'on' : ''}" data-tx="ff:${escapeHtml(f)}">${escapeHtml(f)} ${toKuDigits(cnt(f))}</button>`).join('')}</div>
   ${all.length ? `<div class="tx-cardsbox"><div><b>🃏 کارتی فێربوون</b><small>ئەمڕۆ ${toKuDigits(due)} بۆ دووبارەکردنەوە · ${toKuDigits(learned)} فێربوویت</small><div class="tx-meter"><i style="width:${all.length ? Math.round((learned / all.length) * 100) : 0}%"></i></div></div><button class="tx-gem" data-tx="cards">${due ? 'دەستپێکردن' : 'تاقیکردنەوە'}</button></div>` : ''}
@@ -30019,7 +30028,7 @@ function txFiltered() {
 }
 function txSavedRows() {
   const L = txFiltered();
-  if (!L.length) return `<p class="tx-ph">${txSavedList().length ? 'هیچ نەدۆزرایەوە' : 'هێشتا هیچ شتێکت پاشەکەوت نەکردووە — لە وەرگێڕ ☆ دابگرە ⭐'}</p>`;
+  if (!L.length) return `<p class="tx-ph">${txSavedList().length ? 'هیچ نەدۆزرایەوە' : 'هێشتا هیچ شتێکت پاشەکەوت نەکردووە — لە وەرگێڕ ☆ دابگرە ⭐'}</p>${txSavedList().length ? '' : '<div class="text-center"><button class="tx-gem" data-tx="rescue">🛟 گەڕان بۆ پاشەکەوتە ونبووەکان</button></div>'}`;
   return L.slice(0, 400).map((x) => `<div class="tx-row" data-id="${x.id}"><div class="tx-row-in">
     <div class="tx-row-t"><b dir="auto">${escapeHtml(x.t)}</b><small dir="auto">${escapeHtml(x.s)}</small>
     <span class="tx-meta">${escapeHtml(txShort(x.sl))} → ${escapeHtml(txShort(x.tl))}${x.f ? ' · ' + escapeHtml(x.f) : ''}${x.bk ? ` · «${escapeHtml(x.bk)}» لاپەڕە ${toKuDigits(x.pg || 1)}` : ''} · ${fzAgo ? fzAgo(x.at) : ''}</span></div>
@@ -30046,6 +30055,51 @@ function txGrade(ok) {
   x.lv = ok ? Math.min(6, (x.lv || 0) + 1) : 0; x.due = Date.now() + TX_BOX_DAYS[x.lv] * 864e5; txTouch(x);
   if (ok) txU.good = (txU.good || 0) + 1;
   txU.ci++; txU.flip = 0; txRender();
+}
+/* ---------------- 🔍 check the account step by step (shows the real reason) ---------------- */
+async function txDiag() {
+  const out = [], line = (ok, t, d) => out.push(`<div class="${ok ? 'ok' : 'bad'}">${ok ? '✅' : '❌'} ${t}${d ? ` <code dir="ltr">${escapeHtml(String(d).slice(0, 120))}</code>` : ''}</div>`);
+  const paint = (extra) => { txU.diag = out.join('') + (extra || ''); txRender(); };
+  txU.diag = '<div>⏳ دەپشکنرێت...</div>'; txRender();
+  const cfg = fzCfg();
+  line(!!cfg, 'ڕێکخستنی Firebase', cfg ? 'project: ' + cfg.projectId : 'نییە');
+  if (!cfg) return paint();
+  if (!fz.L) { try { await fzStart(); } catch (e) { line(false, 'بارکردنی Firebase', e.code || e.message); return paint(); } }
+  line(!!fz.user, 'چوونەژوورەوە', fz.user ? fz.user.email : 'لە دەرەوەیت — لە 👥 بچۆ ژوورەوە'); if (!fz.user) return paint();
+  let profOk = false;
+  try { const s = await fz.L.getDoc(fzD('users', fzU())); profOk = true; line(true, 'خوێندنەوەی پرۆفایلەکەت', s.exists() ? '@' + (s.data().h || '') : 'هێشتا دروست نەکراوە'); }
+  catch (e) { line(false, 'خوێندنەوەی پرۆفایلەکەت', e.code || e.message); }
+  let wr = false;
+  const pid = '_probe_' + Date.now().toString(36);
+  try { await fz.L.setDoc(fzD('users', fzU(), 'saved', pid), { probe: 1, del: 1, u: 0 }); wr = true; line(true, 'نووسین لە «saved»'); }
+  catch (e) { line(false, 'نووسین لە «saved»', e.code || e.message); }
+  try { await fz.L.getDocs(fz.L.query(fzC('users', fzU(), 'saved'), fz.L.limit(1))); line(true, 'خوێندنەوە لە «saved»'); }
+  catch (e) { line(false, 'خوێندنەوە لە «saved»', e.code || e.message); wr = false; }
+  if (wr) await fz.L.deleteDoc(fzD('users', fzU(), 'saved', pid)).catch(() => {});
+  let tip = '';
+  if (profOk && !wr) tip = `<p class="tx-tip">🔎 <b>هۆکار:</b> پرۆفایلەکەت کار دەکات بەڵام بەشی «saved» ڕێگەی پێنەدراوە — واتە ئەو یاسایانەی لە Firebase دانراون کۆنن. دڵنیابە لەوەی:<br>١. لە پڕۆژەی <b dir="ltr">${escapeHtml(cfg.projectId)}</b>ـدایت (سەرەوەی Firebase Console).<br>٢. لە <b>Firestore Database ← Rules</b>ـیت (نەک Realtime Database).<br>٣. ئەم دێڕانە لە یاساکاندا هەن (بگەڕێ بۆ <code>saved</code>):</p><pre dir="ltr">match /saved/{s} {\n  allow read, write: if signed() &amp;&amp; u == me();\n}</pre><button class="tx-gem" data-tx="copyrules">📋 کۆپیکردنی هەموو یاساکان</button>`;
+  else if (wr) { tip = '<p class="tx-tip">✅ ئێستا هەموو شتێک کار دەکات — پاشەکەوتەکان دەچنە ئەکاونتەکەت.</p>'; txS.rulesMissing = false; txS.lastErr = ''; if (fz.subErr) delete fz.subErr.txsaved; txSyncStart(); }
+  paint(tip);
+}
+/* ---------------- 🛟 bring back saved words from the app's own safety pictures ---------------- */
+async function txRescue(manual) {
+  txLoad(); let found = 0, scanned = 0;
+  try {
+    const m = await sharedGet('tx-saved');
+    const merge = (items) => { for (const [id, it] of Object.entries(items || {})) { const cur = txS.items[id]; if (!cur || (it.u || 0) > (cur.u || 0)) { txS.items[id] = it; txS.pend.add(id); found += it.del ? 0 : 1; } } };
+    if (m && m.items) merge(m.items);
+    if (typeof vaultInfo === 'function') {
+      for (const inf of await vaultInfo()) {
+        const snap = await vaultTx(['snaps'], 'readonly', (tx) => vreq(tx.objectStore('snaps').get(inf.id))).catch(() => null);
+        scanned++;
+        const raw = snap && snap.ls && snap.ls[TX_SAVED]; if (!raw) continue;
+        try { merge(JSON.parse(raw).items); } catch {}
+      }
+    }
+  } catch (e) { console.warn('tx rescue', e); }
+  if (found) { txPersist(true); txPushSoon(500); txRender(); showToast(`🛟 ${toKuDigits(found)} وشەی پاشەکەوتکراو گەڕێنرانەوە`, 'success'); }
+  else if (manual) showToast(`🛟 لە ${toKuDigits(scanned)} وێنەی پاراستندا هیچ وشەیەکی ونبوو نەدۆزرایەوە`, 'info');
+  return found;
 }
 /* ---------------- 📤 export / print / share ---------------- */
 function txCsv() {
@@ -30086,6 +30140,10 @@ async function txSavedAct(k, v, el) {
   if (k === 'rsay') { const x = txS.items[v]; if (x) txSpeak(x.t, x.tl); return; }
   if (k === 'goto') { const x = txS.items[v]; if (!x || !x.bid) return; closeModal('modal-tx'); try { await k17OpenAt(x.bid, x.pg || 1); } catch { showToast('ئەم کتێبە ئێستا لە کتێبخانەکەتدا نییە', 'error'); } return; }
   if (k === 'cards') return txCardsStart();
+  if (k === 'diag') return txDiag();
+  if (k === 'resync') { txS.rulesMissing = false; txS.lastErr = ''; txU.diag = ''; if (fz.subErr) delete fz.subErr.txsaved; txSyncStart(); txRender(); return; }
+  if (k === 'rescue') return txRescue(true);
+  if (k === 'copyrules') return fzCopy(FZ_RULES);
   if (k === 'flip') { txU.flip = txU.flip ? 0 : 1; const c = document.querySelector('.tx-card'); if (c) c.classList.toggle('flip', !!txU.flip); const b = document.querySelector('.tx-cardbtns'); if (b) b.classList.toggle('dim', !txU.flip); return; }
   if (k === 'grade') { if (!txU.flip) { txAct('flip'); return; } return txGrade(v === '1'); }
   if (k === 'csv') return txCsv();
@@ -30155,6 +30213,8 @@ function initPart25b() {
   if (typeof fzWireRest === 'function') { const pW = fzWireRest; fzWireRest = function () { const r = pW.apply(this, arguments); try { txSyncStart(); } catch (e) { console.warn('tx sync', e); } return r; }; }
   const pU = fzUnwire; fzUnwire = function () { txS.live = false; return pU.apply(this, arguments); };
   window.addEventListener('online', () => txPushSoon(500));
+  setTimeout(() => { const k = 'kurdish_tx_rescue_day'; if (!txSavedList().length && localStorage.getItem(k) !== todayKey()) { try { localStorage.setItem(k, todayKey()); } catch {} txRescue(false); } }, window.__TX_RESCUE_MS__ || 9000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && fz.user && !txS.live) txSyncStart(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { txPersist(true); if (txS.pend.size) txPush(); } });
   window.addEventListener('pagehide', () => txPersist(true));
 }
@@ -30220,7 +30280,9 @@ const TX_CSS = `
 .tx-sheet-list button{text-align:start;padding:9px 11px;border-radius:10px;background:var(--deep);color:var(--txt);font-size:13px}.tx-sheet-list button.on{background:var(--acc);color:var(--onacc);font-weight:700}
 .tx-sh-h{grid-column:1/-1;font-size:11px;color:var(--mut);padding:4px 2px 0}
 .tx-sbar{display:flex;gap:6px;align-items:center}.tx-sbar .field{flex:1;min-width:0}
-.tx-warn{font-size:12px;line-height:1.7;padding:8px 10px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45)}
+.tx-warn{font-size:12px;line-height:1.7;padding:8px 10px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45)}.tx-warn code,.tx-diag code{font-size:10.5px;padding:1px 5px;border-radius:5px;background:rgba(0,0,0,.25)}
+.tx-warn-btns{display:flex;gap:6px;margin-top:6px}.tx-warn-btns button{padding:5px 12px;border-radius:99px;background:var(--acc);color:var(--onacc);font-weight:700;font-size:12px}
+.tx-diag{display:grid;gap:5px;padding:10px 12px;border-radius:12px;background:var(--deep);border:1px solid var(--line);font-size:12.5px;line-height:1.7}.tx-diag .bad{color:#f87171}.tx-diag pre{direction:ltr;text-align:left;font-size:11px;background:rgba(0,0,0,.3);padding:8px;border-radius:8px;white-space:pre-wrap}.tx-tip{margin:4px 0}
 .tx-cardsbox{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:var(--deep);border:1px solid var(--line)}.tx-cardsbox>div{flex:1;min-width:0;display:grid;gap:4px}.tx-cardsbox small{font-size:11.5px;color:var(--mut)}
 .tx-meter{height:6px;border-radius:99px;background:rgba(0,0,0,.18);overflow:hidden;flex:1}.tx-meter i{display:block;height:100%;background:var(--acc);border-radius:99px}
 .tx-list{display:grid;gap:6px}
