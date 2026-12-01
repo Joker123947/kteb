@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 19:29';
+    window.__APP_BUILD__ = '2026-12-01 19:57';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -30015,6 +30015,7 @@ function txSavedHtml() {
   const all = txSavedList(), fs = txFolders(), cnt = (f) => all.filter((x) => x.f === f).length, due = all.filter((x) => (x.due || 0) <= Date.now()).length, learned = all.filter((x) => (x.lv || 0) >= 4).length;
   const badSync = fz.user && (txS.rulesMissing || txS.lastErr);
   return `${badSync ? `<div class="tx-warn">⚠️ پاشەکەوتەکان ناچنە ئەکاونتەکەت${txS.lastErr ? ` <code dir="ltr">${escapeHtml(txS.lastErr.slice(0, 80))}</code>` : ''}. هەموو شتێک لەسەر ئامێرەکە پارێزراوە.<div class="tx-warn-btns"><button data-tx="diag">🔍 پشکنین</button><button data-tx="resync">🔄 دووبارە هەوڵ بدەرەوە</button></div></div>` : ''}
+  ${!badSync && fzCfg() ? '<div class="tx-warn-btns tx-diagbar"><button data-tx="diag">🔍 پشکنینی ئەکاونت</button></div>' : ''}
   ${txU.diag ? `<div class="tx-diag">${txU.diag}</div>` : ''}
   <div class="tx-sbar"><input id="tx-q" class="field" placeholder="🔎 گەڕان لە ${toKuDigits(all.length)} وشە و ڕستە..." value="${escapeHtml(txU.q || '')}" autocomplete="off">${txCloudBadge()}</div>
   <div class="tx-folds big"><button class="${!txU.fold ? 'on' : ''}" data-tx="ff:">هەموو ${toKuDigits(all.length)}</button>${fs.map((f) => `<button class="${txU.fold === f ? 'on' : ''}" data-tx="ff:${escapeHtml(f)}">${escapeHtml(f)} ${toKuDigits(cnt(f))}</button>`).join('')}</div>
@@ -30281,7 +30282,7 @@ const TX_CSS = `
 .tx-sh-h{grid-column:1/-1;font-size:11px;color:var(--mut);padding:4px 2px 0}
 .tx-sbar{display:flex;gap:6px;align-items:center}.tx-sbar .field{flex:1;min-width:0}
 .tx-warn{font-size:12px;line-height:1.7;padding:8px 10px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45)}.tx-warn code,.tx-diag code{font-size:10.5px;padding:1px 5px;border-radius:5px;background:rgba(0,0,0,.25)}
-.tx-warn-btns{display:flex;gap:6px;margin-top:6px}.tx-warn-btns button{padding:5px 12px;border-radius:99px;background:var(--acc);color:var(--onacc);font-weight:700;font-size:12px}
+.tx-warn-btns{display:flex;gap:6px;margin-top:6px}.tx-diagbar{justify-content:center;margin:0}.tx-diagbar button{background:var(--chip)!important;color:var(--txt)!important}.tx-warn-btns button{padding:5px 12px;border-radius:99px;background:var(--acc);color:var(--onacc);font-weight:700;font-size:12px}
 .tx-diag{display:grid;gap:5px;padding:10px 12px;border-radius:12px;background:var(--deep);border:1px solid var(--line);font-size:12.5px;line-height:1.7}.tx-diag .bad{color:#f87171}.tx-diag pre{direction:ltr;text-align:left;font-size:11px;background:rgba(0,0,0,.3);padding:8px;border-radius:8px;white-space:pre-wrap}.tx-tip{margin:4px 0}
 .tx-cardsbox{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:14px;background:var(--deep);border:1px solid var(--line)}.tx-cardsbox>div{flex:1;min-width:0;display:grid;gap:4px}.tx-cardsbox small{font-size:11.5px;color:var(--mut)}
 .tx-meter{height:6px;border-radius:99px;background:rgba(0,0,0,.18);overflow:hidden;flex:1}.tx-meter i{display:block;height:100%;background:var(--acc);border-radius:99px}
