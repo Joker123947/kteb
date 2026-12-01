@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 19:57';
+    window.__APP_BUILD__ = '2026-12-01 19:59';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -30281,6 +30281,7 @@ const TX_CSS = `
 .tx-sheet-list button{text-align:start;padding:9px 11px;border-radius:10px;background:var(--deep);color:var(--txt);font-size:13px}.tx-sheet-list button.on{background:var(--acc);color:var(--onacc);font-weight:700}
 .tx-sh-h{grid-column:1/-1;font-size:11px;color:var(--mut);padding:4px 2px 0}
 .tx-sbar{display:flex;gap:6px;align-items:center}.tx-sbar .field{flex:1;min-width:0}
+.tx .field{background:var(--paper)!important;color:var(--ink)!important;border-color:var(--line)!important}.tx .field::placeholder{color:var(--mut)}
 .tx-warn{font-size:12px;line-height:1.7;padding:8px 10px;border-radius:12px;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.45)}.tx-warn code,.tx-diag code{font-size:10.5px;padding:1px 5px;border-radius:5px;background:rgba(0,0,0,.25)}
 .tx-warn-btns{display:flex;gap:6px;margin-top:6px}.tx-diagbar{justify-content:center;margin:0}.tx-diagbar button{background:var(--chip)!important;color:var(--txt)!important}.tx-warn-btns button{padding:5px 12px;border-radius:99px;background:var(--acc);color:var(--onacc);font-weight:700;font-size:12px}
 .tx-diag{display:grid;gap:5px;padding:10px 12px;border-radius:12px;background:var(--deep);border:1px solid var(--line);font-size:12.5px;line-height:1.7}.tx-diag .bad{color:#f87171}.tx-diag pre{direction:ltr;text-align:left;font-size:11px;background:rgba(0,0,0,.3);padding:8px;border-radius:8px;white-space:pre-wrap}.tx-tip{margin:4px 0}
