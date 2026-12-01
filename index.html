@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-11-30 18:06';
+    window.__APP_BUILD__ = '2026-12-01 14:21';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8243,22 +8243,57 @@ async function runOcr() {
   if (!pages.length) { showToast('هەموو ئەم لاپەڕانە پێشتر دەقیان هەیە ✓', 'success'); return; }
   Object.assign(ocrJob, { active: true, done: 0, total: pages.length, cancel: false });
   updateOcrUI();
-  $('ocr-prog-detail').textContent = 'ئامادەکردنی مۆدێلی زمان (یەکەم جار چەند خولەکێک دەخایەنێت)...';
-  try {
-    for (const p of pages) {
-      if (ocrJob.cancel || state.activeBook !== book) break;
-      const useGemini = settings.ocrEngine === 'gemini' && typeof aiKey === 'function' && aiKey();
-      const rec = useGemini ? await geminiOcrPage(p, () => { $('ocr-prog-detail').textContent = `🤖 Gemini لاپەڕە ${p} دەخوێنێتەوە...`; }) : await ocrOnePage(p, settings.ocrLang, (m) => {
-        if (m && m.status) $('ocr-prog-detail').textContent = /loading|initializ/i.test(m.status) ? `داگرتنی مۆدێل: ${Math.round((m.progress || 0) * 100)}%` : `لاپەڕە ${p}: ${Math.round((m.progress || 0) * 100)}%`;
-      });
-      doc.ocr.pages[p] = rec; doc.ocr.lang = settings.ocrLang;
-      ocrJob.done++; ocrJob.lastConf = rec.conf;
-      stats.ocrPages = (stats.ocrPages || 0) + 1;
-      $('ocr-prog-detail').textContent = rec.engine === 'gemini' ? `لاپەڕە ${p} تەواو بوو (Gemini، ${rec.lines.length} دێڕ)` : `لاپەڕە ${p} تەواو بوو (متمانە ${rec.conf}%، ${rec.lines.length} دێڕ)`;
-      updateOcrUI();
-      if (state.activeBook === book && state.bookState && visiblePages().includes(p)) refreshTextLayers();
-      if (ocrJob.done % 3 === 0) await saveOcrData(book.id, doc.ocr);
+  const failed = [], t0 = Date.now();
+  const useGemini = () => settings.ocrEngine === 'gemini' && typeof aiKey === 'function' && aiKey();
+  $('ocr-prog-detail').textContent = useGemini() ? '🤖 Gemini ئامادە دەکرێت...' : 'ئامادەکردنی مۆدێلی زمان (یەکەم جار چەند خولەکێک دەخایەنێت)...';
+  const busy = new Map();   // page → started at
+  const showBusy = () => {
+    if (!busy.size || !useGemini()) return;
+    const ps = [...busy.keys()].sort((a, b) => a - b), sec = Math.round((Date.now() - Math.min(...busy.values())) / 1000);
+    const per = ocrJob.done ? (Date.now() - t0) / ocrJob.done : 0, left = per ? Math.round((per * (ocrJob.total - ocrJob.done)) / 60000) : 0;
+    $('ocr-prog-detail').textContent = `🤖 Gemini لاپەڕە ${ps.join('، ')} دەخوێنێتەوە... (${toKuDigits(sec)} چرکە)` + (left ? ` · نزیکەی ${toKuDigits(left)} خولەکی ماوە` : '');
+  };
+  const tick = setInterval(showBusy, 1000);
+  let fatal = null;
+  const doPage = async (p) => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (ocrJob.cancel || state.activeBook !== book || fatal) return;
+      busy.set(p, Date.now()); showBusy();
+      try {
+        const rec = useGemini() ? await geminiOcrPage(p, showBusy) : await ocrOnePage(p, settings.ocrLang, (m) => {
+          if (m && m.status) $('ocr-prog-detail').textContent = /loading|initializ/i.test(m.status) ? `داگرتنی مۆدێل: ${Math.round((m.progress || 0) * 100)}%` : `لاپەڕە ${p}: ${Math.round((m.progress || 0) * 100)}%`;
+        });
+        busy.delete(p);
+        if (state.activeBook !== book) return;
+        doc.ocr.pages[p] = rec; doc.ocr.lang = settings.ocrLang;
+        ocrJob.done++; ocrJob.lastConf = rec.conf;
+        stats.ocrPages = (stats.ocrPages || 0) + 1;
+        if (!busy.size) $('ocr-prog-detail').textContent = rec.engine === 'gemini' ? `لاپەڕە ${p} تەواو بوو (Gemini، ${rec.lines.length} دێڕ)` : `لاپەڕە ${p} تەواو بوو (متمانە ${rec.conf}%، ${rec.lines.length} دێڕ)`;
+        updateOcrUI();
+        if (state.bookState && visiblePages().includes(p)) refreshTextLayers();
+        if (ocrJob.done % 3 === 0) await saveOcrData(book.id, doc.ocr);
+        return;
+      } catch (e) {
+        busy.delete(p);
+        // daily quota / bad key / no key → stop everything; a slow or failed page → try again, then skip it
+        if (e && (e.daily || e.status === 403 || e.status === 'nokey' || (typeof aiqIsDaily === 'function' && aiqIsDaily(e)) || /api key/i.test(e.message || ''))) { fatal = e; return; }
+        console.warn('ocr page', p, 'try', attempt + 1, e && (e.status || e.message));
+        $('ocr-prog-detail').textContent = `⏳ لاپەڕە ${p} وەڵامی نەدایەوە — دووبارە هەوڵ دەدرێتەوە...`;
+        await sleep(1500 * (attempt + 1));
+      }
     }
+    failed.push(p);
+  };
+  try {
+    // Gemini: 3 pages at the same time (much faster); Tesseract: one by one (it already uses the whole CPU)
+    const queue = pages.slice(), lanes = useGemini() ? Math.max(1, Math.min(3, settings.ocrLanes || 3)) : 1;
+    await Promise.all(Array.from({ length: lanes }, async (_, i) => {
+      if (i) await sleep(i * 700);
+      while (queue.length && !ocrJob.cancel && !fatal && state.activeBook === book) await doPage(queue.shift());
+    }));
+    clearInterval(tick);
+    if (fatal) throw fatal;
+    if (failed.length) { failed.sort((a, b) => a - b); showToast(`⚠️ ${toKuDigits(failed.length)} لاپەڕە نەخوێندرانەوە (${failed.slice(0, 8).join('، ')}${failed.length > 8 ? '…' : ''}) — دووبارە «OCR» دابگرە، تەنها ئەوانە دەکرێنەوە`, 'info'); }
     await saveOcrData(book.id, doc.ocr);
     saveStats();
     if (state.activeBook === book) refreshTextLayers();
@@ -8269,6 +8304,7 @@ async function runOcr() {
     showToast(settings.ocrEngine === 'gemini' && typeof aiFriendlyError === 'function' ? aiFriendlyError(e) : 'OCR سەرکەوتوو نەبوو. دڵنیابە ئینتەرنێتت هەیە بۆ یەکەم داگرتنی مۆدێل.', 'error');
     $('ocr-prog-detail').textContent = 'هەڵە: ' + (e && e.message ? e.message : e);
   } finally {
+    clearInterval(tick);
     ocrJob.active = false; updateOcrUI();
   }
 }
@@ -8817,7 +8853,7 @@ async function aiCall({ prompt, parts, system = AI_KU_RULES, json = false, kind 
   ai.busy++;
   try {
     for (const model of aiCandidates(kind)) {
-      let thinking = kind === 'fast' || kind === 'quick';
+      let thinking = kind === 'fast' || kind === 'quick' || kind === 'ocr';
       for (let attempt = 0; attempt < 3; attempt++) {
         const gc = { ...body.generationConfig };
         if (thinking) gc.thinkingConfig = /gemini-[3-9]/.test(model) ? { thinkingLevel: 'low' } : /2\.5-flash/.test(model) ? { thinkingBudget: 0 } : undefined;
@@ -9120,34 +9156,40 @@ ${text}` });
 /* =====================================================================
    47.4  Gemini OCR — reads Kurdish pages far better than Tesseract
    ===================================================================== */
+/** a page may never hang the whole book: after 75 s that request is cancelled for real (no quota spent on
+    hidden retries) and the page is tried again */
+function ocrAi(o, p) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), window.__OCR_TIMEOUT__ || 75000);
+  return aiCall(Object.assign({}, o, { signal: ac.signal, cacheOk: true })).catch((e) => { if (ac.signal.aborted) throw Object.assign(new Error('page ' + p + ' timeout'), { status: 'timeout' }); throw e; }).finally(() => clearTimeout(t));
+}
 async function geminiOcrPage(pageNum, onStatus, translateTo) {
   const book = state.activeBook;
   const inner = book.pdfDoc.inner || book.pdfDoc;
   const page = await inner.getPage(pageNum);
   const v1 = page.getViewport({ scale: 1 });
-  const sc = clamp(1800 / v1.height, 0.6, 3);
+  const sc = clamp(1700 / v1.height, 0.6, 3);
   const vp = page.getViewport({ scale: sc });
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport: vp }).promise;
-  const b64 = canvas.toDataURL('image/jpeg', 0.86).split(',')[1];
+  const b64 = canvas.toDataURL('image/jpeg', 0.82).split(',')[1];
   canvas.width = canvas.height = 0;
   if (onStatus) onStatus({ status: 'gemini', progress: 0.3 });
   const langHint = translateTo ? 'its own language (detect it: it may be Sorani Kurdish, Arabic, Persian, English or another language)' : ({ ckb: 'Central Kurdish (Sorani) in Kurdish-Arabic script', ara: 'Arabic', fas: 'Persian', kmr: 'Kurmanji Kurdish (Latin script)', eng: 'English', mix: 'Sorani Kurdish mixed with English' }[settings.ocrLang] || 'the page language');
   const trName = translateTo ? ({ ckb: 'natural Central Kurdish (Sorani)', en: 'natural English', ar: 'Modern Standard Arabic' }[translateTo] || translateTo) : '';
-  const r = await aiCall({ json: true, parts: [
+  const r = await ocrAi({ kind: 'ocr', json: true, parts: [
     { inlineData: { mimeType: 'image/jpeg', data: b64 } },
     { text:
 `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, line by line, in reading order (include headings and the page number).
 For Sorani use the correct Kurdish letters (ێ ۆ ڕ ڵ ە ی ک گ ڤ) exactly as printed; do not "correct" or translate anything.
 Return JSON: {"lines":[{"text":"...","box_2d":[ymin,xmin,ymax,xmax]}]${translateTo ? ',"translation":"..."' : ''}} — one entry per printed line, box_2d normalized to 0-1000 for the whole image.${translateTo ? `
 Also put in "translation" a faithful, beautiful translation of the whole page into ${trName}, keeping paragraphs separated by a blank line and headings on their own line.` : ''}` }
-  ], system: 'You are a precise OCR engine and literary translator for Kurdish, Arabic, Persian and English books. Output only the requested JSON.' }).catch(async (e) => {
+  ], system: 'You are a precise OCR engine and literary translator for Kurdish, Arabic, Persian and English books. Output only the requested JSON.' }, pageNum).catch(async (e) => {
     if (!/bad JSON/i.test((e && e.message) || '')) throw e;
     console.warn('ocr json → plain text retry', pageNum);
-    const txt = String(await aiCall({ fresh: true, parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, one printed line per output line, in reading order. For Sorani use the correct Kurdish letters exactly as printed. Output ONLY the text, nothing else.${translateTo ? `\nThen write a line with exactly ===TR=== and after it a faithful translation of the whole page into ${trName}.` : ''}` }], system: 'You are a precise OCR engine. Output only the page text.' }));
+    const txt = String(await ocrAi({ kind: 'ocr', fresh: true, parts: [{ inlineData: { mimeType: 'image/jpeg', data: b64 } }, { text: `This is a scanned book page in ${langHint}. Transcribe ALL printed text exactly as written, one printed line per output line, in reading order. For Sorani use the correct Kurdish letters exactly as printed. Output ONLY the text, nothing else.${translateTo ? `\nThen write a line with exactly ===TR=== and after it a faithful translation of the whole page into ${trName}.` : ''}` }], system: 'You are a precise OCR engine. Output only the page text.' }, pageNum));
     const [body, tr] = txt.split(/^\s*===TR===\s*$/m);
     return { lines: String(body || '').split('\n').map((x) => ({ text: x })).filter((x) => x.text.trim()), translation: tr || '' };
   });
@@ -22545,7 +22587,7 @@ function initPart16a() {
     if (o.system === undefined || o.system === AI_KU_RULES) o = { ...o, system: AI_KU_RULES + AI_KU_STYLE };
     if (o.tools && aiqOut('search')) { const e = new Error('search tool quota'); e.status = 429; e.tool = true; throw e; }
     if (aiqOut('text') && !o.ignoreQuota) { const e = new Error('Gemini daily quota exhausted'); e.status = 429; e.daily = true; e.message = 'quota exhausted PerDay — resets ' + new Date(aiqUntil('text')).toLocaleTimeString(); throw e; }
-    const cacheable = !o.fresh && !o.signal;
+    const cacheable = !o.fresh && (!o.signal || o.cacheOk);
     const k = cacheable ? aicKey(o) : '';
     if (k) {
       const last = aic.hot.get(k);
