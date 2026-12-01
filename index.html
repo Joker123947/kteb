@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 19:59';
+    window.__APP_BUILD__ = '2026-12-01 21:01';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8639,6 +8639,7 @@ function initFeatures() {
   try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
   try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
   try { initPart25a(); } catch (e) { console.error('initPart25a', e); }
+  try { initPart26a(); } catch (e) { console.error('initPart26a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
   initAmbienceAndPomodoro();
@@ -25759,14 +25760,15 @@ async function rdLoop() {
   while (rd.on && tok === rd.tok) {
     if (!rd.block || rd.i >= rd.block.segs.length) {
       rd.cap = '📻 ئامادەکردنی بەشی داهاتوو...'; rdBar();
-      const b = rd.next ? await rd.next : await rdMakeBlock(); rd.next = null;
+      const b = (rd.next ? await rd.next : null) || await rdMakeBlock().catch(() => null); rd.next = null;
       if (!rd.on || tok !== rd.tok) return;
+      if (!b || !b.segs || !b.segs.length) { rd.block = null; await sleep(1500); continue; }   // a block failed → try again calmly
       rd.block = b; rd.i = 0; rdMedia(b.title);
       rd.cap = '🎵 ' + b.title; rdBar(); await rdJingle();
       rd.next = rdMakeBlock().catch(() => null);
     }
     if (rd.paused) { await sleep(300); continue; }
-    const s = rd.block.segs[rd.i];
+    const s = rd.block.segs[rd.i]; if (!s) { rd.i = rd.block.segs.length; continue; }
     rd.cap = (s.who === 'A' ? '🎙️ ئارام: ' : '🎙️ ژیان: ') + s.text; rdBar();
     const my = vx.tok;
     await vxSpeak(s.text, s.who === 'A' ? 'pA' : 'pB');
@@ -30311,6 +30313,221 @@ const TX_CSS = `
 .tx-selbtns{display:flex;gap:5px;align-items:center;margin-top:6px}.tx-selbtns button{padding:4px 10px;border-radius:99px;background:rgba(212,175,55,.18);color:#fde7b0;font-size:12px}.tx-selbtns button.on,.tx-selbtns [data-txs="star"]{background:#d4af37;color:#2a1806;font-size:15px}
 @media (max-width:520px){.tx-themes{order:-1;margin-inline-start:auto}.tx-top{gap:6px}.tx-res{font-size:17px}.tx-sheet-list{grid-template-columns:1fr 1fr}}
 `;
+
+/* =====================================================================
+   PART 26a — ✏️ YOUR OWN TOOLBARS
+   Reorder, hide and add buttons on the two top bars (reading + library).
+   Any feature from ✨ Smart (the FX catalogue, ~200 tools) can be pinned
+   to a bar. Open with the ✏️ button at the end of a bar, or press and hold
+   any button on it. Buttons other features add later are kept (they go to
+   the end until you place them). Nothing is ever deleted: hidden buttons
+   come back with one tap, and «↺ default» restores everything.
+   ===================================================================== */
+const TBX_BARS = { reader: { name: '📖 شریتی خوێندنەوە', sel: '#reader-ribbon > div' }, lib: { name: '📚 شریتی کتێبخانە', sel: '#shelf-header .max-w-7xl > div:last-child' } };
+const tbx = { bar: 'reader', q: '', applying: false, obs: {}, lp: 0, drag: null, flash: '' };
+function tbxCfg(bar) { const all = settings.tbx = settings.tbx || {}; const c = all[bar] = all[bar] || {}; c.order = c.order || []; c.off = c.off || []; c.pins = c.pins || []; return c; }
+function tbxBox(bar) { return document.querySelector(TBX_BARS[bar].sel); }
+function tbxKey(el) {
+  if (el.dataset.tbxKey) return el.dataset.tbxKey;
+  let k = '';
+  if (el.dataset.tbxPin) k = 'pin:' + el.dataset.tbxPin;
+  else if (el.classList.contains('sep')) k = '';
+  else if (el.id) k = 'id:' + el.id;
+  else if (el.dataset.tool) k = 'tool:' + el.dataset.tool;
+  else if (el.dataset.panel) k = 'panel:' + el.dataset.panel;
+  else if (el.dataset.drawer) k = 'drawer:' + el.dataset.drawer;
+  else if (el.title) k = 't:' + el.title;
+  else if (el.className && typeof el.className === 'string') k = 'c:' + el.className.split(/\s+/).filter((c) => !/^(rb|on|hidden|tbx-)/.test(c)).join('.');
+  if (k) el.dataset.tbxKey = k;
+  return k;
+}
+/** separators get stable keys by position among separators */
+function tbxItems(bar) {
+  const box = tbxBox(bar); if (!box) return [];
+  let s = 0; const out = [];
+  [...box.children].forEach((el) => {
+    if (el.id === 'tbx-edit-' + bar) return;
+    if (el.classList.contains('sep')) { el.dataset.tbxKey = el.dataset.tbxKey || 'sep:' + s++; out.push(el); return; }
+    if (!/^(BUTTON|SPAN|DIV|LABEL|A)$/.test(el.tagName)) return;
+    if (tbxKey(el)) out.push(el);
+  });
+  return out;
+}
+function tbxLabel(el) {
+  if (el.dataset.tbxPin) { const f = FX.find((x) => x.id === el.dataset.tbxPin); return f ? { ic: f.ic, t: f.t.split(' — ')[0] } : { ic: '❔', t: el.dataset.tbxPin }; }
+  if (el.classList.contains('sep')) return { ic: '┃', t: 'جیاکەرەوە' };
+  const lbl = el.querySelector('.lbl,.sm\\:inline,span:not([id^=icon])'), title = el.title || '';
+  if (el.id === 'reader-book-title') return { ic: '🏷️', t: 'ناوی کتێب' };
+  if (el.classList.contains('save-dot')) return { ic: '💾', t: 'نیشانەی پاشەکەوت' };
+  let ic = ''; for (const n of el.childNodes) { if (n.nodeType === 3 && n.textContent.trim()) { ic = n.textContent.trim(); break; } if (n.nodeType === 1 && n.id && /^icon-/.test(n.id)) { ic = n.textContent.trim(); break; } }
+  if ([...ic].length > 3) ic = '•';
+  const t = (lbl && lbl.textContent.trim()) || title.split(/[(:—]/)[0].trim() || (el.textContent || '').trim().slice(0, 24) || '…';
+  return { ic: ic || (el.textContent || '').trim().slice(0, 2), t: title && title.length < 40 && title !== t ? `${t}` : t, full: title };
+}
+function tbxPinEl(id) {
+  const f = FX.find((x) => x.id === id); if (!f) return null;
+  const b = document.createElement('button'); b.className = 'rb tbx-pin'; b.dataset.tbxPin = id; b.dataset.tbxKey = 'pin:' + id; b.title = f.t;
+  b.innerHTML = `${f.ic}<span class="lbl">${escapeHtml(f.t.split(' — ')[0].slice(0, 22))}</span>`;
+  return b;
+}
+function tbxApply(bar) {
+  const box = tbxBox(bar); if (!box) return;
+  const c = tbxCfg(bar); tbx.applying = true;
+  try {
+    (c.seps || []).forEach((k) => { if (!box.querySelector(`[data-tbx-key="${k}"]`)) { const d = document.createElement('div'); d.className = 'sep'; d.dataset.tbxKey = k; box.appendChild(d); } });
+    // pins: make sure each exists (and remove ones that were unpinned)
+    box.querySelectorAll('.tbx-pin').forEach((el) => { if (!c.pins.includes(el.dataset.tbxPin)) el.remove(); });
+    c.pins.forEach((id) => { if (!box.querySelector(`[data-tbx-pin="${CSS.escape(id)}"]`)) { const el = tbxPinEl(id); if (el) box.appendChild(el); } });
+    const items = tbxItems(bar), byKey = new Map(items.map((el) => [el.dataset.tbxKey, el]));
+    if (c.order.length) {
+      const seen = new Set(), final = [];
+      c.order.forEach((k) => { const el = byKey.get(k); if (el && !seen.has(k)) { final.push(el); seen.add(k); } });
+      items.forEach((el) => { if (!seen.has(el.dataset.tbxKey)) final.push(el); });   // new buttons from other features: kept, at the end
+      const edit = $('tbx-edit-' + bar);
+      final.forEach((el) => box.appendChild(el));
+      if (edit) box.appendChild(edit);
+    }
+    items.forEach((el) => el.classList.toggle('tbx-off', c.off.includes(el.dataset.tbxKey)));
+    let ed = $('tbx-edit-' + bar);
+    if (!ed) { ed = document.createElement('button'); ed.id = 'tbx-edit-' + bar; ed.className = 'rb tbx-edit'; ed.title = 'ڕێکخستنی ئەم شریتە'; ed.innerHTML = '✏️<span class="lbl">ڕێکخستن</span>'; box.appendChild(ed); }
+    else if (box.lastElementChild !== ed) box.appendChild(ed);
+  } finally { setTimeout(() => { tbx.applying = false; }, 0); }
+}
+function tbxWatch(bar) {
+  const box = tbxBox(bar); if (!box || tbx.obs[bar]) return;
+  let t = 0;
+  tbx.obs[bar] = new MutationObserver((ms) => {
+    if (tbx.applying) return;
+    if (!ms.some((m) => [...m.addedNodes].some((n) => n.nodeType === 1 && !n.classList.contains('tbx-pin') && !n.classList.contains('tbx-edit')))) return;
+    clearTimeout(t); t = setTimeout(() => tbxApply(bar), 120);
+  });
+  tbx.obs[bar].observe(box, { childList: true });
+}
+function tbxSave(bar) { saveSettings(); tbxApply(bar); tbxRender(); }
+/* ---------------- the editor ---------------- */
+function openTbx(bar, flashKey) {
+  tbx.bar = bar || (state.activeBook && !$('reader-view').classList.contains('hidden') ? 'reader' : 'lib');
+  tbx.flash = flashKey || ''; tbx.q = '';
+  closeAllPanels(); openModal('modal-tbx'); tbxRender();
+  if (flashKey) setTimeout(() => { const r = document.querySelector(`.tbx-row[data-k="${CSS.escape(flashKey)}"]`); if (r) r.scrollIntoView({ block: 'center' }); }, 60);
+}
+function tbxRender() {
+  const box = $('tbx-body'); if (!box) return;
+  const bar = tbx.bar, c = tbxCfg(bar), items = tbxItems(bar);
+  const rows = items.map((el) => {
+    const k = el.dataset.tbxKey, L = tbxLabel(el), off = c.off.includes(k), sep = k.startsWith('sep:'), pin = k.startsWith('pin:');
+    const hiddenByApp = el.classList.contains('hidden') && !off;
+    return `<div class="tbx-row ${off ? 'off' : ''} ${sep ? 'is-sep' : ''} ${tbx.flash === k ? 'flash' : ''}" data-k="${escapeHtml(k)}">
+      <span class="tbx-h" data-tbx-drag aria-label="ڕاکێشان">⠿</span><span class="tbx-ic">${escapeHtml(L.ic)}</span>
+      <span class="tbx-t">${escapeHtml(L.t)}${pin ? ' <i>لە زیرەکەوە</i>' : ''}${hiddenByApp ? ' <i>(تەنها کاتی پێویست)</i>' : ''}</span>
+      <button class="tbx-mv" data-tbx="up:${escapeHtml(k)}" aria-label="بەرەو سەرەوە">▲</button><button class="tbx-mv" data-tbx="dn:${escapeHtml(k)}" aria-label="بەرەو خوارەوە">▼</button>
+      ${pin ? `<button class="tbx-x" data-tbx="unpin:${escapeHtml(k.slice(4))}" aria-label="لابردن">✕</button>` : `<button class="tbx-eye ${off ? '' : 'on'}" data-tbx="eye:${escapeHtml(k)}" aria-label="${off ? 'پیشاندان' : 'شاردنەوە'}">${off ? '🙈' : '👁️'}</button>`}
+    </div>`;
+  }).join('');
+  const q = tbx.q.trim().toLowerCase(), pinned = new Set(c.pins);
+  const cats = typeof FX_CAT !== 'undefined' ? FX_CAT : {};
+  const list = FX.filter((f) => !pinned.has(f.id) && (typeof fxAvail !== 'function' || fxAvail(f)) && (!q || (f.t + ' ' + (f.kw || '')).toLowerCase().includes(q)));
+  const groups = {}; list.forEach((f) => { (groups[f.cat] = groups[f.cat] || []).push(f); });
+  const catName = (k) => { const v = cats[k]; return v ? (Array.isArray(v) ? v[0] + ' ' + v[1] : typeof v === 'object' ? `${v.ic || ''} ${v.t || v.name || k}` : String(v)) : k; };
+  box.innerHTML = `<div class="tbx-tabs">${Object.entries(TBX_BARS).map(([k, b]) => `<button class="${k === bar ? 'on' : ''}" data-tbx="bar:${k}">${b.name}</button>`).join('')}</div>
+  <p class="tbx-note">⠿ ڕابکێشە بۆ گۆڕینی شوێن (یان ▲▼) · 👁️ شاردنەوە/پیشاندان · ✨ لە خوارەوە هەر تایبەتمەندییەکی زیرەک زیاد بکە</p>
+  <div class="tbx-list" id="tbx-list">${rows}</div>
+  <div class="tbx-foot"><button data-tbx="sep">➕ جیاکەرەوە</button><button data-tbx="reset">↺ گەڕانەوە بۆ بنەڕەت</button></div>
+  <h4 class="tbx-hh">✨ زیادکردن لە زیرەک (${toKuDigits(FX.length)} تایبەتمەندی)</h4>
+  <input id="tbx-q" class="field" placeholder="🔎 گەڕان، بۆ نموونە: OCR، وەرگێڕ، دەنگ..." value="${escapeHtml(tbx.q)}" autocomplete="off">
+  <div class="tbx-cat" id="tbx-cat">${Object.entries(groups).map(([k, fs]) => `<div class="tbx-g"><b>${escapeHtml(catName(k))}</b><div>${fs.map((f) => `<button data-tbx="pin:${escapeHtml(f.id)}" title="${escapeHtml(f.t)}"><span>${f.ic}</span>${escapeHtml(f.t.split(' — ')[0].slice(0, 34))}<em>＋</em></button>`).join('')}</div></div>`).join('') || '<p class="tbx-note">هیچ نەدۆزرایەوە</p>'}</div>`;
+}
+function tbxMove(k, d) {
+  const bar = tbx.bar, c = tbxCfg(bar), keys = tbxItems(bar).map((el) => el.dataset.tbxKey), i = keys.indexOf(k);
+  let j = i + d; while (j >= 0 && j < keys.length && c.off.includes(keys[j])) j += d;   // jump over hidden ones
+  if (i < 0 || j < 0 || j >= keys.length) return;
+  keys.splice(i, 1); keys.splice(j, 0, k); c.order = keys; tbx.flash = k; tbxSave(bar);
+}
+function tbxAct(a) {
+  const [k, ...r] = a.split(':'), v = r.join(':'), bar = tbx.bar, c = tbxCfg(bar);
+  if (k === 'bar') { tbx.bar = v; tbx.flash = ''; return tbxRender(); }
+  if (k === 'up') return tbxMove(v, -1);
+  if (k === 'dn') return tbxMove(v, 1);
+  if (k === 'eye') { const i = c.off.indexOf(v); if (i >= 0) c.off.splice(i, 1); else c.off.push(v); tbx.flash = v; return tbxSave(bar); }
+  if (k === 'pin') { if (!c.pins.includes(v)) c.pins.push(v); tbxApply(bar); const keys = tbxItems(bar).map((el) => el.dataset.tbxKey); c.order = keys; tbx.flash = 'pin:' + v; tbxSave(bar); showToast('📌 زیاد کرا بۆ شریتەکە', 'success'); setTimeout(() => { const r2 = document.querySelector(`.tbx-row[data-k="${CSS.escape('pin:' + v)}"]`); if (r2) r2.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 50); return; }
+  if (k === 'unpin') { c.pins = c.pins.filter((x) => x !== v); c.order = c.order.filter((x) => x !== 'pin:' + v); return tbxSave(bar); }
+  if (k === 'sep') { const box = tbxBox(bar); const s = document.createElement('div'); s.className = 'sep'; s.dataset.tbxKey = 'sep:u' + Date.now().toString(36); box.appendChild(s); c.order = tbxItems(bar).map((el) => el.dataset.tbxKey); c.seps = (c.seps || []).concat(s.dataset.tbxKey); return tbxSave(bar); }
+  if (k === 'reset') {
+    return confirmDialog({ title: '↺ گەڕانەوە بۆ بنەڕەت', message: 'ڕیزبەندی، شاردنەوە و دوگمە زیادکراوەکانی ئەم شریتە دەگەڕێنەوە بۆ شێوەی سەرەتایی.', okText: 'گەڕانەوە' }).then((ok) => { if (!ok) return; settings.tbx[bar] = {}; saveSettings(); location.reload(); });
+  }
+}
+/* drag rows in the editor (touch + mouse) */
+function tbxDragInit(root) {
+  root.addEventListener('pointerdown', (e) => {
+    const h = e.target.closest('[data-tbx-drag]'); if (!h) return;
+    const row = h.closest('.tbx-row'), list = row.parentElement; e.preventDefault();
+    try { h.setPointerCapture(e.pointerId); } catch {}
+    row.classList.add('drag'); tbx.drag = { row, list, y: e.clientY };
+    const move = (ev) => {
+      const d = tbx.drag; if (!d) return;
+      const sib = [...list.children].filter((x) => x !== row);
+      let before = null; for (const s of sib) { const r = s.getBoundingClientRect(); if (ev.clientY < r.top + r.height / 2) { before = s; break; } }
+      if (before !== row.nextElementSibling) list.insertBefore(row, before);
+      const lr = list.getBoundingClientRect(); if (ev.clientY < lr.top + 30) list.scrollTop -= 8; else if (ev.clientY > lr.bottom - 30) list.scrollTop += 8;
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
+      row.classList.remove('drag'); tbx.drag = null;
+      const c = tbxCfg(tbx.bar); c.order = [...list.children].map((x) => x.dataset.k); tbx.flash = row.dataset.k; tbxSave(tbx.bar);
+    };
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+  });
+}
+function initPart26a() {
+  p11Add(`
+.tbx-off{display:none!important}
+.tbx-edit{opacity:.75}.tbx-edit:hover{opacity:1}
+.tbx-tabs{display:flex;gap:4px;padding:3px;border-radius:999px;background:rgba(0,0,0,.3);border:1px solid rgba(212,175,55,.35)}
+.tbx-tabs button{flex:1;padding:7px 6px;border-radius:999px;font-weight:700;font-size:13px;color:#f3e2b4}.tbx-tabs button.on{background:#d4af37;color:#2a1806}
+.tbx-note{font-size:11.5px;opacity:.7;line-height:1.7;margin:6px 2px}
+.tbx-list{display:grid;gap:4px;max-height:min(42vh,420px);overflow-y:auto;padding:2px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.tbx-row{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(212,175,55,.14);touch-action:pan-y;transition:background .2s}
+.tbx-row.off{opacity:.5}.tbx-row.is-sep{background:transparent;border-style:dashed}.tbx-row.flash{animation:tbxFlash 1s}.tbx-row.drag{background:rgba(212,175,55,.3);box-shadow:0 8px 20px rgba(0,0,0,.4);position:relative;z-index:2}
+@keyframes tbxFlash{0%{background:rgba(212,175,55,.45)}100%{background:rgba(255,255,255,.05)}}
+.tbx-h{cursor:grab;font-size:18px;padding:4px 6px;opacity:.7;touch-action:none;user-select:none;-webkit-user-select:none}
+.tbx-ic{width:26px;text-align:center;font-size:17px;flex:none}.tbx-t{flex:1;min-width:0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.tbx-t i{font-style:normal;font-size:10.5px;opacity:.6}
+.tbx-mv{width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,.06);font-size:10px;flex:none}
+.tbx-eye,.tbx-x{width:34px;height:30px;border-radius:9px;background:rgba(255,255,255,.08);font-size:15px;flex:none}.tbx-eye.on{background:rgba(34,197,94,.18)}.tbx-x{background:rgba(239,68,68,.18)}
+.tbx-foot{display:flex;gap:6px;justify-content:center;margin:8px 0}.tbx-foot button{padding:7px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-size:12.5px}
+.tbx-hh{font-size:13px;color:#fcd34d;margin:10px 2px 6px;font-weight:700}
+.tbx-cat{display:grid;gap:8px;max-height:min(38vh,380px);overflow-y:auto;margin-top:8px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.tbx-g b{display:block;font-size:11.5px;opacity:.75;margin:2px}.tbx-g>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:4px}
+.tbx-g button{display:flex;align-items:center;gap:6px;padding:7px 9px;border-radius:11px;background:rgba(255,255,255,.05);font-size:12.5px;text-align:start;min-width:0}
+.tbx-g button span{font-size:16px;flex:none}.tbx-g button em{margin-inline-start:auto;font-style:normal;color:#fcd34d;font-weight:800;flex:none}
+.tbx-press{animation:tbxPress .6s}@keyframes tbxPress{50%{transform:scale(.9)}}
+`, p11Modal('modal-tbx', '✏️ ڕێکخستنی شریتی سەرەوە', '<div id="tbx-body"></div>', true));
+  const m = $('modal-tbx');
+  m.addEventListener('click', (e) => { const b = e.target.closest('[data-tbx]'); if (b) { e.preventDefault(); tbxAct(b.dataset.tbx); } });
+  m.addEventListener('input', (e) => { if (e.target.id === 'tbx-q') { tbx.q = e.target.value; const pos = e.target.selectionStart; tbxRender(); const i = $('tbx-q'); i.focus(); try { i.setSelectionRange(pos, pos); } catch {} } });
+  tbxDragInit(m);
+  // pinned smart tools + the ✏️ button
+  document.addEventListener('click', (e) => {
+    const p = e.target.closest('.tbx-pin'); if (p) { e.preventDefault(); fxRun(p.dataset.tbxPin); return; }
+    const ed = e.target.closest('.tbx-edit'); if (ed) { e.preventDefault(); openTbx(ed.id === 'tbx-edit-lib' ? 'lib' : 'reader'); }
+  });
+  // press and hold any bar button → editor, opened at that button
+  let lpT = 0, lpEl = null, fired = false;
+  const start = (e) => {
+    const bar = Object.keys(TBX_BARS).find((k) => { const b = tbxBox(k); return b && b.contains(e.target); }); if (!bar) return;
+    const el = e.target.closest('button,.sep'); if (!el || el.classList.contains('tbx-edit')) return;
+    lpEl = el; fired = false; clearTimeout(lpT);
+    lpT = setTimeout(() => { fired = true; try { haptic(20); } catch {} el.classList.add('tbx-press'); setTimeout(() => el.classList.remove('tbx-press'), 600); openTbx(bar, tbxKey(el) || el.dataset.tbxKey); }, window.__TBX_LP__ || 650);
+  };
+  const cancel = () => { clearTimeout(lpT); };
+  document.addEventListener('pointerdown', start, true);
+  ['pointerup', 'pointercancel', 'pointermove'].forEach((t) => document.addEventListener(t, (e) => { if (t === 'pointermove' && lpEl && (Math.abs(e.movementX) + Math.abs(e.movementY) < 6)) return; cancel(); }, true));
+  document.addEventListener('click', (e) => { if (fired && lpEl && lpEl.contains(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); fired = false; } }, true);
+  document.addEventListener('contextmenu', (e) => { if (Object.keys(TBX_BARS).some((k) => { const b = tbxBox(k); return b && b.contains(e.target); })) e.preventDefault(); }, true);
+  FX.push({ id: 'tbx', ic: '✏️', t: 'ڕێکخستنی شریتی سەرەوە — گۆڕینی شوێن، شاردنەوە، زیادکردن لە زیرەک', cat: 'room', run: () => openTbx(), book: 0, kw: 'toolbar customize reorder hide pin buttons ribbon شریت دوگمە ڕێکخستن شاردنەوە' });
+  // apply once every feature has added its buttons, then keep watching
+  const go = () => { Object.keys(TBX_BARS).forEach((k) => { tbxApply(k); tbxWatch(k); }); };
+  setTimeout(go, 0); setTimeout(go, 1500);
+}
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
 else boot();
