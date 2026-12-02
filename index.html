@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-01 21:01';
+    window.__APP_BUILD__ = '2026-12-02 23:41';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8639,6 +8639,7 @@ function initFeatures() {
   try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
   try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
   try { initPart25a(); } catch (e) { console.error('initPart25a', e); }
+  try { initPart27a(); } catch (e) { console.error('initPart27a', e); }
   try { initPart26a(); } catch (e) { console.error('initPart26a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
   try { initPart16c(); } catch (e) { console.error('initPart16c', e); }
@@ -8845,11 +8846,11 @@ function aiFriendlyError(e) {
  * → text (or parsed JSON when json=true). Retries 429/5xx and walks the
  * candidate models until one answers; remembers the one that worked.
  */
-async function aiCall({ prompt, parts, system = AI_KU_RULES, json = false, kind = 'text', maxTokens = 0, signal, tools } = {}) {
+async function aiCall({ prompt, parts, contents, system = AI_KU_RULES, json = false, kind = 'text', maxTokens = 0, signal, tools, models } = {}) {
   if (!aiKey()) { const e = new Error('no key'); e.status = 'nokey'; throw e; }
   try { await aiListModels(); } catch (e) { if (e.status === 400 || e.status === 403) throw e; }
   const body = {
-    contents: [{ role: 'user', parts: parts || [{ text: prompt }] }],
+    contents: contents || [{ role: 'user', parts: parts || [{ text: prompt }] }],
     systemInstruction: { parts: [{ text: system }] },
     generationConfig: {}
   };
@@ -8861,8 +8862,8 @@ async function aiCall({ prompt, parts, system = AI_KU_RULES, json = false, kind 
   const keep = (e) => { lastErr = e; if (rank(e) >= rank(bestErr)) bestErr = e; };
   ai.busy++;
   try {
-    for (const model of aiCandidates(kind)) {
-      let thinking = kind === 'fast' || kind === 'quick' || kind === 'ocr';
+    for (const model of (models && models.length ? models.filter((m) => !aiDead().includes(m)) : aiCandidates(kind))) {
+      let thinking = kind === 'fast' || kind === 'quick' || kind === 'ocr' || kind === 'chat';
       for (let attempt = 0; attempt < 3; attempt++) {
         const gc = { ...body.generationConfig };
         if (thinking) gc.thinkingConfig = /gemini-[3-9]/.test(model) ? { thinkingLevel: 'low' } : /2\.5-flash/.test(model) ? { thinkingBudget: 0 } : undefined;
@@ -22390,7 +22391,7 @@ function kuFixDeep(v) { if (typeof v === 'string') return kuFixText(v); if (Arra
 const aic = { hot: new Map(), hits: 0, saved: 0 };
 function aicKey(o) {
   const parts = (o.parts || []).map((p) => (p.text ? p.text : p.inline_data || p.inlineData ? 'D' + aiHash(String((p.inline_data || p.inlineData).data || '').slice(0, 4000)) : p.file_data ? 'F' + (p.file_data.file_uri || '') : '')).join('|');
-  return 'aic|' + aiHash([o.kind || 'text', o.json ? 1 : 0, o.system || '', o.prompt || '', parts, o.tools ? JSON.stringify(o.tools) : ''].join('\u0001'));
+  return 'aic|' + aiHash([o.kind || 'text', o.json ? 1 : 0, o.system || '', o.prompt || '', parts, o.tools ? JSON.stringify(o.tools) : '', o.contents ? aiHash(JSON.stringify(o.contents).slice(0, 200000)) : '', o.models ? o.models.join(',') : ''].join('\u0001'));
 }
 async function aicGet(k) { const r = await sharedGet(k); return r && Date.now() - r.t < 45 * 864e5 ? r : null; }
 async function aicPut(k, v) { try { await sharedPut({ id: k, v, t: Date.now() }); if (++aic.saved % 50 === 0) aicPrune(); } catch {} }
@@ -27353,54 +27354,232 @@ async function trdStart(me) {
 function trdStop() { trd.on = false; trd.tok++; clearTimeout(trd.tm); if (trd.next) trd.next(); vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); const b = $('trd-bar'); if (b) b.classList.remove('show'); }
 
 /* =====================================================================
-   👥 BOOK CLUB — three readers around a table: one loves everything,
-   one is a sharp critic, one asks strange questions. They talk about
-   what you've read; you can jump in by voice or text, anytime.
+   👥 BOOK CLUB v2 — real turn-taking.
+   • Strict order shown on screen: member → member → member → YOU.
+   • While a member speaks the microphone is HELD (it never hears the iPad's
+     own speaker), so nobody gets cut off by an echo. Only ✋ interrupts.
+   • After the last member, the echo tail is waited out and the voice
+     detector is reset, so your voice is heard properly.
+   • Your turn ends by itself when you pause — or tap ✓ — and the next
+     member answers. Typing works anytime (queued if they're talking).
+   • Pick 3 of 6 members, choose a topic (free, characters, predictions,
+     debate, beautiful lines, your own), the club remembers past meetings
+     of this book, and «📝 end meeting» writes the minutes.
+   • 🎧 headphones mode: talk over them by voice (no echo with headphones).
    ===================================================================== */
-const BC_PEOPLE = [{ id: 'A', name: 'ڕۆژان', ic: '🥰', role: 'loves the book, warm, finds beauty everywhere', type: 'f' }, { id: 'B', name: 'هێمن', ic: '🧐', role: 'a sharp, honest critic who questions choices and weak spots', type: 'm2' }, { id: 'C', name: 'دلێر', ic: '🤔', role: 'curious and playful, asks surprising "what if" questions', type: 'm' }];
-const bc = { on: false, hist: [], tok: 0, busy: false, ctx: '' };
+const BC_CAST = [
+  { id: 'A', name: 'ڕۆژان', ic: '🥰', tag: 'دڵدار', role: 'loves the book, warm, finds beauty everywhere', type: 'f' },
+  { id: 'B', name: 'هێمن', ic: '🧐', tag: 'ڕەخنەگر', role: 'a sharp, honest critic who questions choices and weak spots', type: 'm2' },
+  { id: 'C', name: 'دلێر', ic: '🤔', tag: 'پرسیارکەر', role: 'curious and playful, asks surprising "what if" questions', type: 'm' },
+  { id: 'D', name: 'پەری', ic: '📜', tag: 'مێژوونووس', role: 'a historian who links the story to real history, places and customs', type: 'f2' },
+  { id: 'E', name: 'شێرکۆ', ic: '🌙', tag: 'شاعیر', role: 'a poet who notices language, images and feelings and quotes beautiful lines', type: 'o' },
+  { id: 'F', name: 'ئاوات', ic: '🎧', tag: 'گەنج', role: 'a 17-year-old reader, casual, compares things to films and games, honest when a part is boring', type: 'c' }
+];
+const BC_TOPICS = [
+  ['free', '💬 ئازاد', 'talk freely about what has been read so far'],
+  ['chars', '👤 کارەکتەرەکان', 'focus on the characters: motives, changes, who they like or dislike and why'],
+  ['predict', '🔮 پێشبینی', 'each member predicts what will happen next (they do NOT know — only guesses), and asks the reader for theirs'],
+  ['debate', '⚖️ مشتومڕ', 'turn it into a friendly debate: members take opposite sides on one strong question from the book, and the reader is the judge'],
+  ['quotes', '✨ ڕستە جوانەکان', 'each member brings one beautiful or striking line from the text, quotes it exactly and says why it matters'],
+  ['own', '🎯 بابەتی خۆم', '']
+];
+const BC_STORE = 'kurdish_bc_meetings_v1';
+const BC_PEOPLE = [];
+const bc = { on: false, hist: [], tok: 0, busy: false, ctx: '', st: 'idle', cur: '', topic: 'free', own: '', queue: [], pending: null, noise0: 0.008, meterT: 0, idleT: 0, lastReq: null, cut: false };
+function bcCastIds() { const s = (settings.bcCast || []).filter((id) => BC_CAST.some((c) => c.id === id)); return s.length === 3 ? s : ['A', 'B', 'C']; }
+function bcSetCast() { BC_PEOPLE.splice(0, BC_PEOPLE.length, ...bcCastIds().map((id) => BC_CAST.find((c) => c.id === id))); }
+function bcP(id) { return BC_PEOPLE.find((p) => p.id === id) || BC_CAST.find((p) => p.id === id); }
+function bcMeets(bid) { try { return (JSON.parse(localStorage.getItem(BC_STORE) || '{}')[bid || (state.activeBook && state.activeBook.id)] || []); } catch { return []; } }
+function bcSaveMeet(m) {
+  if (!state.activeBook) return; let all = {}; try { all = JSON.parse(localStorage.getItem(BC_STORE) || '{}'); } catch {}
+  const L = all[state.activeBook.id] = (all[state.activeBook.id] || []).filter((x) => x.at !== m.at); L.unshift(m); all[state.activeBook.id] = L.slice(0, 12);
+  try { localStorage.setItem(BC_STORE, JSON.stringify(all)); } catch {}
+}
 async function openClub() {
   if (!k19Need()) return;
   if (!k19AiOk()) { showToast('👥 کلیلی Gemini پێویستە', 'error'); return; }
-  closeAllPanels(); openModal('modal-bc'); bcStop();
-  bc.hist = []; $('bc-chat').innerHTML = ''; bc.on = true; const tok = ++bc.tok;
-  bc.ctx = await p14Text(Math.max(1, k17ShieldMax() - 30), k17ShieldMax(), 10000);
-  bcSeat('');
-  try { await vtOpen(bcHeard, { quiet: 850, owner: 'modal-bc', onGone: bcStop, onBarge: () => { vx.tok++; try { stopAllSpeech(); } catch {} bcNote('✋ قسەکەت دەبیسترێت...'); } }); }
-  catch { bcNote('🎤 مایکرۆفۆن نییە — دەتوانیت بنووسیت'); }
-  if (tok === bc.tok) bcTurn(null);
+  closeAllPanels(); bcStop(); openModal('modal-bc'); bcSetup();
 }
-function bcSeat(who) { document.querySelectorAll('.bc-seat').forEach((s) => s.classList.toggle('talk', s.dataset.who === who)); }
-function bcNote(t) { $('bc-hint').textContent = t; }
-function bcAdd(who, text) {
-  const P = BC_PEOPLE.find((p) => p.id === who), C = $('bc-chat');
-  C.insertAdjacentHTML('beforeend', `<div class="bc-msg ${who === 'me' ? 'me' : ''}"><b>${who === 'me' ? '🙋 تۆ' : `${P.ic} ${P.name}`}</b><span dir="auto">${escapeHtml(text)}</span></div>`);
+/* ---------- 1. setup: who sits at the table, what we talk about ---------- */
+function bcSetup() {
+  bcSetCast(); const ids = bcCastIds(), meets = bcMeets();
+  $('bc-room').classList.add('hidden'); $('bc-sum').classList.add('hidden'); $('bc-setup').classList.remove('hidden');
+  $('bc-setup').innerHTML = `<p class="bc-lead">سێ ئەندام هەڵبژێرە بۆ دەوری مێزەکە، پاشان بابەتێک. ئەوان تەنها ئەوەندە دەزانن کە تۆ خوێندووتە.</p>
+  <div class="bc-cast">${BC_CAST.map((c) => `<button class="${ids.includes(c.id) ? 'on' : ''}" data-bc-cast="${c.id}"><i>${c.ic}</i><b>${c.name}</b><small>${c.tag}</small></button>`).join('')}</div>
+  <div class="bc-topics">${BC_TOPICS.map(([k, t]) => `<button class="${bc.topic === k ? 'on' : ''}" data-bc-topic="${k}">${t}</button>`).join('')}</div>
+  <input id="bc-own" class="field ${bc.topic === 'own' ? '' : 'hidden'}" placeholder="بابەتەکەت بنووسە، بۆ نموونە: بۆچی شیلان ڕۆیشت؟" value="${escapeHtml(bc.own)}" dir="auto">
+  <label class="bc-hp"><input type="checkbox" id="bc-hp" ${settings.bcHeadphones ? 'checked' : ''}> 🎧 هێدفۆنم لەگۆیە — دەتوانم بە دەنگ قسەیان پێ ببڕم</label>
+  <button class="rb primary w-full !py-2.5" id="bc-go">👥 دەستپێکردنی کۆبوونەوە</button>
+  ${meets.length ? `<div class="bc-past"><b>🗂️ کۆبوونەوەکانی پێشووی ئەم کتێبە</b>${meets.slice(0, 5).map((m) => `<details><summary>${new Date(m.at).toLocaleDateString()} · ${escapeHtml((BC_TOPICS.find((t) => t[0] === m.topic) || BC_TOPICS[0])[1])}</summary><p dir="auto">${escapeHtml(m.sum || (m.lines || []).slice(-4).map((l) => l.n + ': ' + l.t).join('\n')).replace(/\n/g, '<br>')}</p></details>`).join('')}</div>` : ''}`;
+}
+/* ---------- 2. the room ---------- */
+async function bcBegin() {
+  const ids = bcCastIds(); if (ids.length !== 3) { showToast('سێ ئەندام هەڵبژێرە', 'info'); return; }
+  if (bc.topic === 'own') { bc.own = ($('bc-own').value || '').trim(); if (!bc.own) { showToast('بابەتەکەت بنووسە', 'info'); return; } }
+  settings.bcHeadphones = !!($('bc-hp') || {}).checked; saveSettings();
+  bcSetCast(); bcStop();
+  bc.on = true; bc.hist = []; bc.queue = []; bc.pending = null; bc.at = Date.now(); const tok = ++bc.tok;
+  $('bc-setup').classList.add('hidden'); $('bc-room').classList.remove('hidden');
+  $('bc-table').innerHTML = BC_PEOPLE.map((p, i) => `<div class="bc-seat" data-who="${p.id}" style="left:${[18, 50, 82][i]}%;top:${[42, 8, 42][i]}%"><i>${p.ic}</i><b>${p.name}</b><em>${p.tag}</em></div>`).join('') + '<div class="bc-seat" data-who="me" style="left:50%;top:94%"><i>🙋</i><b>تۆ</b><span class="bc-lv"></span></div>';
+  $('bc-chat').innerHTML = ''; bcOrder(); bcCtrl();
+  bc.ctx = await p14Text(Math.max(1, k17ShieldMax() - 30), k17ShieldMax(), 10000);
+  if (tok !== bc.tok) return;
+  try {
+    await vtOpen(bcHeard, { quiet: 1100, minLen: 550, owner: 'modal-bc', onGone: bcStop, onBarge: () => { if (settings.bcHeadphones && bc.st === 'speak') bcInterrupt(true); } });
+    vtl.hold = true; setTimeout(() => { bc.noise0 = Math.max(0.004, Math.min(0.03, mic.noise || 0.008)); }, 600);
+  } catch { bcNote('🎤 مایکرۆفۆن نییە — دەتوانیت بنووسیت'); }
+  clearInterval(bc.meterT); bc.meterT = setInterval(bcMeter, 120);
+  if (tok === bc.tok) bcRound(null);
+}
+function bcOrder() {
+  const o = BC_PEOPLE.map((p) => [p.id, p.ic + ' ' + p.name]).concat([['me', '🙋 تۆ']]);
+  $('bc-order').innerHTML = o.map(([id, t], i) => `${i ? '<span class="arr">←</span>' : ''}<b data-o="${id}" class="${bc.cur === id ? 'on' : ''} ${bc.done && bc.done.has(id) ? 'done' : ''}">${t}</b>`).join('');
+}
+function bcSeat(who) { bc.cur = who; document.querySelectorAll('.bc-seat').forEach((s) => s.classList.toggle('talk', s.dataset.who === who)); if ($('bc-order')) bcOrder(); }
+function bcNote(t) { const h = $('bc-hint'); if (h) h.textContent = t; }
+function bcAdd(who, text, cls) {
+  const P = who === 'me' ? null : bcP(who), C = $('bc-chat'); if (!C) return;
+  C.insertAdjacentHTML('beforeend', `<div class="bc-msg ${who === 'me' ? 'me' : ''} ${cls || ''}" data-who="${who}"><b>${who === 'me' ? '🙋 تۆ' : `${P.ic} ${P.name}`}</b><span dir="auto">${escapeHtml(text)}</span></div>`);
   C.scrollTop = C.scrollHeight;
 }
-async function bcHeard(chunks) { if (!bc.on || bc.busy) return; bcTurn({ audio: pcmWavB64(chunks) }); }
-async function bcTurn(you) {
-  if (bc.busy) return; bc.busy = true; const tok = ++bc.tok; vx.tok++; try { stopAllSpeech(); } catch {}
-  bcNote('💭 ...'); $('bc-table').classList.add('think');
+function bcSetState(st) {
+  bc.st = st; const t = $('bc-table'); if (t) t.classList.toggle('think', st === 'think');
+  bcCtrl();
+  clearTimeout(bc.idleT);
+  if (st === 'you') {
+    bcSeat('me'); bcNote(vtl.on ? '🎤 نۆرەی تۆیە — قسە بکە، یان بنووسە. کاتێک بێدەنگ بوویت دەنێردرێت.' : '✍️ نۆرەی تۆیە — بنووسە');
+    bc.idleT = setTimeout(() => { if (bc.st === 'you') bcNote('🎤 گوێم لێتە... ئەگەر نەتەوێت قسە بکەیت ⏭️ دابگرە'); }, 30000);
+  }
+}
+function bcCtrl() {
+  const c = $('bc-ctrl'); if (!c) return; const st = bc.st;
+  c.innerHTML = `${st === 'speak' ? '<button data-bc="hand" class="hand">✋ قسە دەکەم</button>' : ''}
+  ${st === 'you' ? '<button data-bc="done" class="go">✓ تەواوم کرد</button><button data-bc="skip">⏭️ با بەردەوام بن</button>' : ''}
+  ${st === 'err' ? '<button data-bc="retry" class="go">🔁 دووبارە</button>' : ''}
+  <button data-bc="end">📝 کۆتایی</button>`;
+}
+/* the meter on your seat — so you can see you are heard */
+function bcMeter() {
+  const s = document.querySelector('.bc-seat[data-who=me]'); if (!s) return;
+  const on = bc.st === 'you' && vtl.on && !vtl.hold;
+  s.classList.toggle('hear', on && !!vtl.spkT);
+  s.style.setProperty('--lv', on ? Math.min(1, vtl.lv * 14).toFixed(2) : 0);
+}
+/* ---------- 3. one round: the members, in order, then you ---------- */
+async function bcRound(you) {
+  if (!bc.on) return;
+  if (bc.busy) { if (you) bc.pending = you; return; }
+  bc.busy = true; bc.lastReq = you; const tok = ++bc.tok; vtl.hold = true; bcSetState('think'); bcSeat(''); bc.done = new Set(); bcOrder();
+  bcNote(you && you.audio ? '💭 گوێیان لە قسەکەت گرت، بیر دەکەنەوە...' : '💭 ...');
   try {
-    const hist = bc.hist.slice(-16).map((h) => `${h.who === 'me' ? 'Reader' : BC_PEOPLE.find((p) => p.id === h.who).name}: ${h.t}`).join('\n');
+    const name = (id) => (id === 'me' ? 'Reader' : bcP(id).name);
+    const hist = bc.hist.slice(-18).map((h) => `${name(h.who)}: ${h.t}`).join('\n');
+    const prev = bcMeets().filter((m) => m.at !== bc.at)[0];
+    const topic = bc.topic === 'own' ? `the reader's own topic: «${bc.own}»` : (BC_TOPICS.find((t) => t[0] === bc.topic) || BC_TOPICS[0])[2];
+    const order = BC_PEOPLE.map((p) => p.id);
     const parts = [];
     if (you && you.audio) parts.push({ inline_data: { mime_type: 'audio/wav', data: you.audio } });
-    parts.push({ text: `A lively BOOK CLUB about «${state.activeBook.title}» with three members and the reader:\n${BC_PEOPLE.map((p) => `${p.id} = ${p.name}: ${p.role}`).join('\n')}\nThey have read exactly what the reader has read (below) — never anything later.\n"""${bc.ctx}"""\n${hist ? 'Conversation so far:\n' + hist : 'Start the meeting: greet the reader («' + (settings.readerName || 'هاوڕێ') + '»), then discuss.'}\n${you ? (you.audio ? 'The attached audio is what the reader just said — understand it (Kurdish, Arabic or English) and react to it directly.' : `The reader just said: «${you.text}» — react to it directly.`) : ''}\nWrite the next 3–5 short spoken turns between the members (they may agree, argue, joke), and end with ONE member asking the reader a direct question. Kurdish Sorani, natural speech, each turn 1–2 sentences.\nJSON: {"heard":"what the reader said (if audio)","turns":[{"who":"A|B|C","text":""}]}` });
+    parts.push({ text: `A lively BOOK CLUB about «${state.activeBook.title}». Members:\n${BC_PEOPLE.map((p) => `${p.id} = ${p.name}: ${p.role}`).join('\n')}\nThe reader is «${settings.readerName || 'هاوڕێ'}». Topic of this meeting: ${topic}.\nThey have read exactly what the reader has read (below) — never anything later, never invent later events.\n"""${bc.ctx}"""\n${prev && prev.sum ? `Last meeting about this book (mention it naturally once if it fits): ${prev.sum}\n` : ''}${hist ? 'Conversation so far:\n' + hist : 'Start the meeting: the first member greets the reader by name and opens the topic.'}\n${you ? (you.audio ? 'The attached audio is what the reader just said — understand it (Kurdish, Arabic or English) and react to it directly, by name.' : you.skip ? 'The reader passed this turn — keep talking among yourselves.' : `The reader just said: «${you.text}» — react to it directly.`) : ''}\nWrite exactly ${order.length} spoken lines, one for each member in THIS order: ${order.join(', ')}. They talk to each other and to the reader (agree, argue, joke), each line 1–3 short sentences of natural spoken Sorani Kurdish. The LAST line must end with one clear question to the reader.\nJSON: {"heard":"exactly what the reader said (if audio), in their language","lines":[{"who":"${order[0]}","text":""}]}` });
     const r = aiJ(await aiCall({ json: true, kind: 'fast', parts }));
     if (tok !== bc.tok || !bc.on) return;
-    if (you) { const t = you.text || String(r.heard || '').trim(); if (t) { bc.hist.push({ who: 'me', t }); bcAdd('me', t); } }
-    $('bc-table').classList.remove('think');
-    bc.busy = false;
-    for (const t of (r.turns || []).filter((x) => x && x.text && BC_PEOPLE.some((p) => p.id === x.who))) {
-      if (tok !== bc.tok || !bc.on) return;
-      bc.hist.push({ who: t.who, t: String(t.text) }); bcAdd(t.who, String(t.text)); bcSeat(t.who); bcNote('');
-      await k21Say(String(t.text), BC_PEOPLE.find((p) => p.id === t.who).type);
-    }
-    if (tok === bc.tok) { bcSeat('me'); bcNote('🎤 نۆرەی تۆیە — قسە بکە یان بنووسە'); }
-  } catch (e) { bcNote('⚠️ ' + aiFriendlyError(e)); }
-  finally { if (tok === bc.tok) { bc.busy = false; $('bc-table').classList.remove('think'); } }
+    if (you && !you.skip) { const t = you.text || String(r.heard || '').trim(); if (t) { bc.hist.push({ who: 'me', t }); bcAdd('me', t); } else if (you.audio) bcAdd('me', '🎤 (قسەکەت ڕوون نەبوو)', 'dim'); }
+    const raw = (r.lines || r.turns || []).filter((x) => x && x.text && BC_PEOPLE.some((p) => p.id === x.who));
+    bc.queue = order.map((id) => raw.find((x) => x.who === id)).filter(Boolean).concat(raw.filter((x, i) => raw.indexOf(raw.find((y) => y.who === x.who)) !== i)).slice(0, 5);
+    if (!bc.queue.length) throw new Error('empty');
+    bc.busy = false; bcSetState('speak');
+    await bcSpeakQueue(tok);
+  } catch (e) {
+    if (tok !== bc.tok) return;
+    bc.busy = false; bcSetState('err'); bcNote('⚠️ ' + (e && e.message === 'empty' ? 'وەڵامێک نەگەیشت' : aiFriendlyError(e)) + ' — 🔁 دابگرە');
+  }
 }
-function bcStop() { bc.on = false; bc.tok++; bc.busy = false; vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); }
+async function bcSpeakQueue(tok) {
+  while (bc.queue.length && tok === bc.tok && bc.on) {
+    const t = bc.queue.shift(), P = bcP(t.who), text = String(t.text);
+    bc.hist.push({ who: t.who, t: text }); bcAdd(t.who, text); bcSeat(t.who); bcNote(`🗣️ ${P.name} قسە دەکات...`);
+    if (bc.queue[0]) try { vxPrefetch(String(bc.queue[0].text), bcP(bc.queue[0].who).type); } catch {}
+    vtl.hold = !settings.bcHeadphones;   // the mic never hears the iPad's own speaker
+    await k21Say(text, P.type);
+    if (tok !== bc.tok || !bc.on) return;
+    bc.done.add(t.who); bcOrder();
+    await sleep(180);
+  }
+  if (tok !== bc.tok || !bc.on) return;
+  await bcYourTurn();
+}
+async function bcYourTurn() {
+  // wait out the speaker's echo, then start fresh: detector reset, noise back to the quiet room
+  await sleep(window.__BC_TAIL__ != null ? window.__BC_TAIL__ : 550);
+  if (!bc.on) return;
+  Object.assign(vtl, { spkT: 0, quietT: 0, utt: [], pre: [] }); mic.noise = bc.noise0;
+  if (bc.pending) { const p = bc.pending; bc.pending = null; return bcRound(p); }
+  vtl.hold = false; bcSetState('you');
+}
+function bcHeard(chunks) {
+  if (!bc.on) return;
+  if (bc.st === 'you') { vtl.hold = true; bcRound({ audio: pcmWavB64(chunks) }); }
+  else if (bc.st === 'speak' && settings.bcHeadphones) { bc.pending = { audio: pcmWavB64(chunks) }; }
+}
+/** ✋ stop them now and give you the turn */
+function bcInterrupt(byVoice) {
+  if (bc.st !== 'speak') return;
+  bc.tok++; bc.queue = []; vx.tok++; try { stopAllSpeech(); } catch {}
+  const last = document.querySelector('#bc-chat .bc-msg:last-child'); if (last && !last.classList.contains('me')) last.classList.add('cut');
+  if (byVoice) { bcSetState('you'); bcNote('✋ قسەکەت دەبیسترێت...'); return; }
+  bcYourTurn();
+}
+/** ✓ I'm done — send what was recorded right now */
+function bcDone() {
+  if (bc.st !== 'you') return;
+  const ch = vtl.spkT ? vtl.utt.slice() : [];
+  Object.assign(vtl, { spkT: 0, quietT: 0, utt: [] });
+  if (ch.length < 6) { bcNote('🎤 هیچ قسەیەک نەبیسترا — دووبارە قسە بکە، یان بنووسە'); return; }
+  vtl.hold = true; bcRound({ audio: pcmWavB64(ch) });
+}
+/* ---------- 4. minutes ---------- */
+async function bcEnd() {
+  const lines = bc.hist.slice(-60);
+  const meet = { at: bc.at || Date.now(), topic: bc.topic, own: bc.own, cast: bcCastIds(), lines: lines.map((h) => ({ n: h.who === 'me' ? 'تۆ' : bcP(h.who).name, t: h.t })) };
+  bcStop();
+  if (lines.length < 3) { bcSaveMeet(meet); bcSetup(); return; }
+  $('bc-room').classList.add('hidden'); const S = $('bc-sum'); S.classList.remove('hidden');
+  S.innerHTML = '<div class="tx-wait"><i></i><i></i><i></i></div><p class="bc-lead text-center">📝 پوختەی کۆبوونەوە دەنووسرێت...</p>';
+  try {
+    const r = aiJ(await aiCall({ json: true, kind: 'fast', system: AI_KU_RULES, prompt: `Book club meeting about «${state.activeBook.title}». Transcript:\n${meet.lines.map((l) => l.n + ': ' + l.t).join('\n')}\n\nWrite the minutes in Sorani Kurdish. JSON: {"sum":"3-4 sentence summary","points":["main point",...max 4],"you":"what the reader (تۆ) contributed, 1 sentence","next":"one question to think about before the next meeting"}` }));
+    meet.sum = String(r.sum || ''); meet.points = (r.points || []).slice(0, 4); meet.you = r.you || ''; meet.next = r.next || '';
+  } catch (e) { meet.sum = ''; }
+  bcSaveMeet(meet);
+  S.innerHTML = `<div class="bc-min"><h4>📝 پوختەی کۆبوونەوە</h4>${meet.sum ? `<p dir="auto">${escapeHtml(meet.sum)}</p>` : '<p>پوختە نەنووسرا، بەڵام گفتوگۆکە پاشەکەوت کرا.</p>'}
+  ${meet.points && meet.points.length ? `<ul>${meet.points.map((p) => `<li dir="auto">${escapeHtml(p)}</li>`).join('')}</ul>` : ''}${meet.you ? `<p class="you">🙋 ${escapeHtml(meet.you)}</p>` : ''}${meet.next ? `<p class="next">❓ بۆ جاری داهاتوو: ${escapeHtml(meet.next)}</p>` : ''}</div>
+  <div class="flex gap-2"><button class="rb primary flex-1" data-bc="again">👥 کۆبوونەوەیەکی نوێ</button><button class="rb" data-bc="copy">📋</button></div>`;
+  bc.lastMeet = meet;
+}
+function bcStop() {
+  if (bc.on && bc.hist.length >= 3 && state.activeBook) bcSaveMeet({ at: bc.at || Date.now(), topic: bc.topic, own: bc.own, cast: bcCastIds(), lines: bc.hist.slice(-60).map((h) => ({ n: h.who === 'me' ? 'تۆ' : bcP(h.who).name, t: h.t })), sum: (bcMeets().find((m) => m.at === bc.at) || {}).sum || '' });
+  bc.on = false; bc.tok++; bc.busy = false; bc.queue = []; bc.pending = null; bc.st = 'idle'; vx.tok++; clearInterval(bc.meterT); clearTimeout(bc.idleT);
+  try { stopAllSpeech(); } catch {} vtClose();
+}
+function bcInit() {
+  const m = $('modal-bc');
+  m.addEventListener('click', (e) => {
+    const c = e.target.closest('[data-bc-cast]');
+    if (c) { let ids = bcCastIds().slice(); const id = c.dataset.bcCast; if (ids.includes(id)) { if (ids.length > 1) ids = ids.filter((x) => x !== id); } else { ids.push(id); if (ids.length > 3) ids.shift(); } settings.bcCast = ids; saveSettings(); if (ids.length === 3) bcSetCast(); m.querySelectorAll('[data-bc-cast]').forEach((b) => b.classList.toggle('on', ids.includes(b.dataset.bcCast))); return; }
+    const t = e.target.closest('[data-bc-topic]');
+    if (t) { bc.topic = t.dataset.bcTopic; m.querySelectorAll('[data-bc-topic]').forEach((b) => b.classList.toggle('on', b === t)); $('bc-own').classList.toggle('hidden', bc.topic !== 'own'); if (bc.topic === 'own') $('bc-own').focus(); return; }
+    if (e.target.closest('#bc-go')) { bcBegin(); return; }
+    const b = e.target.closest('[data-bc]'); if (!b) return; const a = b.dataset.bc;
+    if (a === 'hand') bcInterrupt(false);
+    if (a === 'done') bcDone();
+    if (a === 'skip') { if (bc.st === 'you') { vtl.hold = true; bcRound({ skip: true }); } }
+    if (a === 'retry') bcRound(bc.lastReq);
+    if (a === 'end') bcEnd();
+    if (a === 'again') bcSetup();
+    if (a === 'copy' && bc.lastMeet) { const M = bc.lastMeet; const t2 = `👥 ${state.activeBook ? state.activeBook.title : ''}\n${M.sum || ''}\n${(M.points || []).map((p) => '• ' + p).join('\n')}\n\n${M.lines.map((l) => l.n + ': ' + l.t).join('\n')}`; navigator.clipboard && navigator.clipboard.writeText(t2).then(() => showToast('📋 کۆپی کرا', 'success')).catch(() => {}); }
+  });
+  const send = () => { const v = $('bc-in').value.trim(); if (!v || !bc.on) return; $('bc-in').value = ''; if (bc.st === 'you' || bc.st === 'err') { vtl.hold = true; bcRound({ text: v }); } else { bc.pending = { text: v }; showToast('✍️ دوای قسەی ئەوان دەنێردرێت', 'info'); } };
+  $('bc-send').addEventListener('click', send); $('bc-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+  MODAL_ON_CLOSE['modal-bc'] = bcStop;
+}
 
 /* =====================================================================
    🧑‍🏫 TEACH A CHILD — a curious child asks you to explain what you read.
@@ -27478,9 +27657,23 @@ function initPart21a() {
 .tk-score{width:110px;height:110px;margin:6px auto;border-radius:50%;display:grid;place-items:center;align-content:center;background:conic-gradient(#22c55e var(--v),rgba(255,255,255,.08) 0)}.tk-score b{font-size:32px;line-height:1}.tk-score small{font-size:11px;opacity:.7}
 .tk-list{display:flex;flex-direction:column;gap:5px;font-size:13px;line-height:1.7}.tk-tip{padding:8px 12px;border-radius:12px;background:rgba(212,175,55,.14);font-size:13px}
 .k21-in{display:flex;gap:6px}.k21-in input{flex:1;min-width:0}
+.bc-lead{font-size:12.5px;opacity:.8;line-height:1.8}
+.bc-cast{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.bc-cast button{display:flex;flex-direction:column;align-items:center;gap:1px;padding:8px 4px;border-radius:14px;border:1px solid rgba(212,175,55,.25);background:rgba(255,255,255,.04)}
+.bc-cast button i{font-style:normal;font-size:26px}.bc-cast button b{font-size:13px}.bc-cast button small{font-size:10.5px;opacity:.65}.bc-cast button.on{background:rgba(212,175,55,.28);border-color:#d4af37;box-shadow:0 0 0 1px #d4af37}
+.bc-topics{display:flex;flex-wrap:wrap;gap:5px}.bc-topics button{padding:6px 11px;border-radius:99px;font-size:12.5px;background:rgba(255,255,255,.06);border:1px solid rgba(212,175,55,.2)}.bc-topics button.on{background:#d4af37;color:#2a1806;font-weight:700}
+.bc-hp{display:flex;gap:7px;align-items:center;font-size:12px;opacity:.85}
+.bc-past{display:grid;gap:5px;font-size:12.5px}.bc-past details{padding:6px 10px;border-radius:11px;background:rgba(255,255,255,.04)}.bc-past summary{cursor:pointer}.bc-past p{margin-top:4px;opacity:.85;line-height:1.75}
+.bc-seat em{font-style:normal;font-size:9.5px;opacity:.6}
+.bc-seat[data-who=me] i{box-shadow:0 0 0 calc(var(--lv,0)*12px) rgba(34,197,94,.35);transition:box-shadow .1s}.bc-seat.hear i{border-color:#22c55e}
+#bc-order{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;font-size:12px}#bc-order b{padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.05);font-weight:600}#bc-order b.on{background:#d4af37;color:#2a1806}#bc-order b.done{opacity:.5}#bc-order .arr{opacity:.4}
+#bc-ctrl{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}#bc-ctrl button{padding:7px 14px;border-radius:99px;background:rgba(255,255,255,.07);font-size:13px;font-weight:600}#bc-ctrl .go{background:#16a34a;color:#fff}#bc-ctrl .hand{background:#d4af37;color:#2a1806}
+.bc-msg.cut span::after{content:' … (بڕا)';opacity:.55}.bc-msg.dim{opacity:.6}
+.bc-min{padding:12px 14px;border-radius:16px;background:rgba(212,175,55,.1);border:1px solid rgba(212,175,55,.3);line-height:1.85;font-size:13.5px}.bc-min h4{color:#fcd34d;font-weight:700;margin-bottom:4px}.bc-min ul{list-style:disc;padding-right:18px;margin:6px 0}.bc-min .you{color:#bbf7d0}.bc-min .next{color:#fde68a}
 `, p11Modal('modal-trd', '🎭 خوێندنەوەی شانۆیی', `<div id="trd-body" class="space-y-2"></div><div id="trd-bar"><span id="trd-hint"></span><span class="flex gap-1"><button class="rb !py-1" id="trd-next">⏭ دێڕی داهاتوو</button><button class="rb !py-1" id="trd-stop">⏹</button></span></div>`, true) +
-  p11Modal('modal-bc', '👥 کۆڕی کتێب', `<div id="bc-table">${BC_PEOPLE.map((p, i) => `<div class="bc-seat" data-who="${p.id}" style="left:${[18, 50, 82][i]}%;top:${[42, 8, 42][i]}%"><i>${p.ic}</i><b>${p.name}</b></div>`).join('')}<div class="bc-seat" data-who="me" style="left:50%;top:94%"><i>🙋</i><b>تۆ</b></div></div>
-  <div id="bc-hint"></div><div id="bc-chat"></div><div class="k21-in"><input id="bc-in" class="field" placeholder="✍️ یان لێرە بنووسە..." dir="auto"><button class="rb !px-3" id="bc-send">➤</button></div>`, true) +
+  p11Modal('modal-bc', '👥 کۆڕی کتێب', `<div id="bc-setup" class="space-y-3"></div>
+  <div id="bc-room" class="hidden space-y-2"><div id="bc-table"></div><div id="bc-order"></div><div id="bc-hint"></div><div id="bc-chat"></div><div id="bc-ctrl"></div>
+  <div class="k21-in"><input id="bc-in" class="field" placeholder="✍️ یان لێرە بنووسە..." dir="auto"><button class="rb !px-3" id="bc-send">➤</button></div></div>
+  <div id="bc-sum" class="hidden space-y-3"></div>`, true) +
   p11Modal('modal-tk', '🧑‍🏫 فێری نازدار بکە', `<div id="tk-kid">👧</div><div id="tk-ch" class="text-center text-[11.5px] opacity-70"></div><div id="tk-meter" title="چەندی ڕوون کردەوە"><i></i><b>٠٪</b></div>
   <div id="tk-hint"></div><div id="tk-chat"></div><div class="k21-in"><input id="tk-in" class="field" placeholder="✍️ یان بنووسە..." dir="auto"><button class="rb !px-3" id="tk-send">➤</button></div>
   <button class="rb primary w-full !py-2" id="tk-end">📝 ئەنجام — چەندم تێگەیشتووە؟</button><div id="tk-res" class="space-y-2"></div>`, true));
@@ -27490,9 +27683,7 @@ function initPart21a() {
   $('trd-stop').addEventListener('click', trdStop);
   MODAL_ON_CLOSE['modal-trd'] = trdStop;
   // 👥
-  const bcSend = () => { const v = $('bc-in').value.trim(); if (!v || !bc.on) return; $('bc-in').value = ''; bc.busy = false; bcTurn({ text: v }); };
-  $('bc-send').addEventListener('click', bcSend); $('bc-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); bcSend(); } });
-  MODAL_ON_CLOSE['modal-bc'] = bcStop;
+  bcInit();
   // 🧑‍🏫
   const tkSend = () => { const v = $('tk-in').value.trim(); if (!v || !tk.on) return; $('tk-in').value = ''; tkTurn({ text: v }); };
   $('tk-send').addEventListener('click', tkSend); $('tk-in').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tkSend(); } });
@@ -29993,7 +30184,7 @@ function txSyncStart() {
   if (txS.uid !== fzU()) { Object.keys(txS.items).forEach((id) => txS.pend.add(id)); txS.uid = fzU(); txPersist(); } // first time on this account: send everything up
   fzSub('txsaved', fzC('users', fzU(), 'saved'), (s) => {
     let ch = 0;
-    s.docs.forEach((d) => { const r = d.data(), cur = txS.items[d.id]; if (!cur || (r.u || 0) > (cur.u || 0)) { txS.items[d.id] = r; txS.pend.delete(d.id); ch++; } });
+    s.docs.forEach((d) => { const r = d.data(); if (r && r.k) { try { if (typeof gcCloud === 'function') gcCloud(d.id, r); } catch (e) { console.warn('gc cloud', e); } return; } const cur = txS.items[d.id]; if (!cur || (r.u || 0) > (cur.u || 0)) { txS.items[d.id] = r; txS.pend.delete(d.id); ch++; } });
     txS.live = true; txS.rulesMissing = false; txS.lastSync = Date.now();
     if (ch) { txPersist(); txRefresh(); }
     txPushSoon(200);
@@ -30527,6 +30718,740 @@ function initPart26a() {
   // apply once every feature has added its buttons, then keep watching
   const go = () => { Object.keys(TBX_BARS).forEach((k) => { tbxApply(k); tbxWatch(k); }); };
   setTimeout(go, 0); setTimeout(go, 1500);
+}
+
+/* =====================================================================
+   PART 27a — ✦ GEMINI CHAT (engine)
+   Your own Gemini inside the app, with the key you already have.
+   • conversations: device (localStorage index + IndexedDB) + your account
+     (users/{you}/saved/gc_* — the same private place saved translations
+     use, so no new Firebase rules), synced both ways, deletes travel too
+   • modes: ✦ chat · 📚 your whole library (finds book + page + exact line)
+     · 📖 this page · 🌐 web (Google Search, 2.5 Flash free) · ✍️ Kurdish
+     proofreader · 🎧 hands-free voice (in 27b)
+   • 🧠 memory · ⏱️ whole-book jobs in the background (resume after reload)
+   • 📴 offline queue: questions wait and go when the internet is back
+   ===================================================================== */
+const GC_IDX = 'kurdish_gc_idx_v1', GC_DAY = 'kurdish_gc_day_v1', GC_MAX_CHARS = 650000;
+const gc = { idx: null, conv: null, cid: '', mode: 'chat', busy: 0, pend: new Set(), live: false, pushT: 0, att: [], pageCtx: null, deep: false, job: null, ix: { busy: false, done: 0, total: 0 }, tok: 0, rendered: '' };
+/* ---------------- storage ---------------- */
+function gcLoadIdx() {
+  if (gc.idx) return gc.idx;
+  let j = null; try { j = JSON.parse(localStorage.getItem(GC_IDX) || 'null'); } catch {}
+  gc.idx = j && j.convs ? j : { convs: {}, mem: { items: [], u: 0 }, pend: [] };
+  gc.idx.mem = gc.idx.mem || { items: [], u: 0 }; gc.pend = new Set(gc.idx.pend || []);
+  return gc.idx;
+}
+function gcSaveIdx() { const x = gcLoadIdx(); x.pend = [...gc.pend]; try { localStorage.setItem(GC_IDX, JSON.stringify(x)); } catch (e) { console.warn('gc idx', e); } }
+function gcMeta(c) { return { id: c.id, t: c.t, bid: c.bid || '', bt: c.bt || '', at: c.at, u: c.u, del: c.del ? 1 : 0, n: (c.msgs || []).length, last: ((c.msgs || []).slice(-1)[0] || {}).t ? String(c.msgs.slice(-1)[0].t).slice(0, 90) : '' }; }
+async function gcGet(cid) {
+  if (gc.conv && gc.conv.id === cid) return gc.conv;
+  const r = await sharedGet('gc|' + cid).catch(() => null); return r && r.c ? r.c : null;
+}
+async function gcPut(c, opt = {}) {
+  c.u = Date.now(); gcLoadIdx().convs[c.id] = gcMeta(c);
+  await sharedPut({ id: 'gc|' + c.id, c }).catch((e) => console.warn('gc idb', e));
+  if (!opt.local) { gc.pend.add(c.id); gcPushSoon(); }
+  gcSaveIdx();
+}
+function gcList() { return Object.values(gcLoadIdx().convs).filter((c) => !c.del).sort((a, b) => (b.u || 0) - (a.u || 0)); }
+function gcMem() { return (gcLoadIdx().mem.items || []).filter((m) => !m.del); }
+function gcMemSet(items) { const x = gcLoadIdx(); x.mem = { items, u: Date.now() }; gc.pend.add('_mem'); gcSaveIdx(); gcPushSoon(); }
+function gcMemAdd(t) { t = String(t || '').trim().slice(0, 240); if (!t) return; const it = gcLoadIdx().mem.items || []; if (it.some((m) => !m.del && m.t === t)) return; it.push({ id: uid('mm'), t, at: Date.now() }); gcMemSet(it); }
+function gcNewConv(bid, bt) { return { id: uid('c'), t: '', bid: bid || '', bt: bt || '', at: Date.now(), u: Date.now(), msgs: [] }; }
+function gcCountToday() { let d = {}; try { d = JSON.parse(localStorage.getItem(GC_DAY) || '{}'); } catch {} return d.k === todayKey() ? d.n || 0 : 0; }
+function gcCount() { const n = gcCountToday() + 1; try { localStorage.setItem(GC_DAY, JSON.stringify({ k: todayKey(), n })); } catch {} }
+/* ---------------- ☁️ account sync (rides on the saved-translations listener) ---------------- */
+function gcCloudDoc(c) {
+  const d = { k: 'gc', id: c.id, t: c.t || '', bid: c.bid || '', bt: c.bt || '', at: c.at || 0, u: c.u || 0, del: c.del ? 1 : 0, msgs: (c.msgs || []).map((m) => { const o = { id: m.id, r: m.r, t: String(m.t || '').slice(0, 9000), at: m.at }; ['mode', 'att', 'st'].forEach((k) => { if (m[k]) o[k] = m[k]; }); if (m.src) o.src = m.src.slice(0, 8); if (m.refs) o.refs = m.refs.slice(0, 10); if (m.fix) o.fix = m.fix; return o; }) };
+  while (JSON.stringify(d).length > GC_MAX_CHARS && d.msgs.length > 2) d.msgs.splice(0, 2);   // a document holds ~1 MB: oldest turns go first
+  return d;
+}
+function gcPushSoon(ms) { clearTimeout(gc.pushT); gc.pushT = setTimeout(gcPush, ms != null ? ms : 1500); }
+let gcPushing = false;
+async function gcPush() {
+  if (!fz.user || !fz.L || !txS.live || gcPushing || !gc.pend.size) return;
+  gcPushing = true;
+  try {
+    const ids = [...gc.pend].slice(0, 20), b = fz.L.writeBatch(fz.db), ver = {};
+    for (const id of ids) {
+      if (id === '_mem') { const m = gcLoadIdx().mem; ver[id] = m.u; b.set(fzD('users', fzU(), 'saved', 'gc__mem'), { k: 'gcmem', items: m.items || [], u: m.u || Date.now() }); continue; }
+      const c = await gcGet(id); if (!c) { gc.pend.delete(id); continue; }
+      ver[id] = c.u; b.set(fzD('users', fzU(), 'saved', 'gc_' + id), gcCloudDoc(c));
+    }
+    await b.commit();
+    for (const id of ids) { const cur = id === '_mem' ? gcLoadIdx().mem.u : (gcLoadIdx().convs[id] || {}).u; if (cur === ver[id]) gc.pend.delete(id); }
+    gcSaveIdx(); gc.syncErr = '';
+    if (gc.pend.size) gcPushSoon(400);
+  } catch (e) { gc.syncErr = String((e && (e.code || e.message)) || e); console.warn('gc push', gc.syncErr); gcPushSoon(30000); }
+  gcPushing = false; if (typeof gcPaintSync === 'function') gcPaintSync();
+}
+function gcCloud(docId, r) {
+  if (r.k === 'gcmem') { const x = gcLoadIdx(); if ((r.u || 0) > (x.mem.u || 0)) { x.mem = { items: r.items || [], u: r.u }; gc.pend.delete('_mem'); gcSaveIdx(); if (typeof gcRefresh === 'function') gcRefresh('mem'); } return; }
+  if (r.k !== 'gc' || !r.id) return;
+  const cur = gcLoadIdx().convs[r.id];
+  if (cur && (cur.u || 0) >= (r.u || 0)) return;
+  const c = { id: r.id, t: r.t, bid: r.bid, bt: r.bt, at: r.at, u: r.u, del: r.del ? 1 : 0, msgs: r.msgs || [] };
+  gcLoadIdx().convs[r.id] = gcMeta(c); gc.pend.delete(r.id);
+  sharedPut({ id: 'gc|' + r.id, c }).catch(() => {}); gcSaveIdx();
+  if (gc.conv && gc.conv.id === r.id && !gc.busy) gc.conv = c;
+  if (typeof gcRefresh === 'function') gcRefresh(r.id);
+}
+/* ---------------- system prompt + history ---------------- */
+function gcSystem(extra) {
+  const mem = gcMem();
+  return `You are Gemini, a helpful, honest assistant living inside «کتێبخانەکەم», a Kurdish e-book reader app. The user's name is «${settings.readerName || 'هاوڕێ'}».
+Reply in the language the user writes in. When the user writes Kurdish (or you are unsure), reply in natural modern Central Kurdish (Sorani) in the Kurdish-Arabic script, always with the proper letters ێ ۆ ڕ ڵ ە ی ک گ پ چ ژ ڤ (never ي ك ة).
+Be clear and well organised: short paragraphs, lists when useful, **bold** for key words. Say plainly when you are not sure; never invent book contents, quotes or page numbers.
+${mem.length ? 'Things the user asked you to remember:\n' + mem.map((m) => '- ' + m.t).join('\n') + '\n' : ''}If (and only if) the user explicitly asks you to remember something about them, add at the very end one line: [[REMEMBER: the fact, short]]
+${extra || ''}`;
+}
+function gcHistory(c, upto) {
+  const msgs = (c.msgs || []).slice(0, upto == null ? undefined : upto).filter((m) => m.t && m.st !== 'err' && m.st !== 'queued');
+  let out = [], chars = 0;
+  for (const m of msgs.slice().reverse()) { const t = String(m.t); if (chars + t.length > 60000 && out.length >= 2) break; chars += t.length; out.unshift({ role: m.r === 'u' ? 'user' : 'model', parts: [{ text: t }] }); if (out.length >= 24) break; }
+  while (out.length && out[0].role !== 'user') out.shift();
+  return out;
+}
+function gcClean(t) {
+  let mem = null; t = String(t || '').replace(/\[\[REMEMBER:\s*([^\]]+)\]\]/gi, (m, x) => { mem = x.trim(); return ''; }).trim();
+  if (mem) { gcMemAdd(mem); showToast('🧠 لەبیرم دەمێنێت: ' + mem.slice(0, 60), 'success'); }
+  if (detectLang(t) === 'ckb' && typeof kuFixDeep === 'function') { try { t = kuFixDeep(t); } catch {} }
+  return t;
+}
+function gcIsNet(e) { return navigator.onLine === false || /Failed to fetch|NetworkError|Load failed|network/i.test(String((e && e.message) || e)); }
+/* ---------------- answering ---------------- */
+/** answer the user message at index i of conversation c (in place). opts.audio = wav b64 for voice */
+async function gcAnswer(c, i, opts = {}) {
+  const um = c.msgs[i], mode = um.mode || 'chat', tok = ++gc.tok;
+  const am = { id: uid('m'), r: 'm', t: '', at: Date.now(), mode, st: 'wait' };
+  c.msgs.splice(i + 1, 0, am); gc.busy++;
+  if (typeof gcPaint === 'function') gcPaint();
+  try {
+    if (navigator.onLine === false) throw Object.assign(new Error('offline'), { net: true });
+    let r;
+    if (mode === 'books') r = await gcAskLibrary(c, i, (t) => { am.t = t; am.st = 'wait'; if (typeof gcPaint === 'function') gcPaint(); });
+    else if (mode === 'fix') r = await gcAskFix(um.t);
+    else r = await gcAskChat(c, i, mode, opts);
+    gcCount();
+    Object.assign(am, r, { st: '', at: Date.now() }); am.t = gcClean(am.t);
+    if (opts.audio && r.heard) { um.t = r.heard; um.att = '🎤'; }
+    if (!c.t) c.t = String(um.t || um.att || 'گفتوگۆ').replace(/\s+/g, ' ').slice(0, 46);
+  } catch (e) {
+    if (e.net || gcIsNet(e)) { c.msgs.splice(c.msgs.indexOf(am), 1); um.st = 'queued'; gcQueueKick(); }
+    else { am.st = 'err'; am.t = e.status === 'nokey' ? '🔑 کلیلی Gemini دانەنراوە — ⚙️ ڕێکخستن' : e.tool ? '🌐 گەڕانی وێب ئەمڕۆ تەواو بوو (٥٠٠ جاری بەخۆڕایی). بێ 🌐 دووبارە بپرسە.' : aiFriendlyError(e); }
+  } finally { gc.busy--; }
+  await gcPut(c);
+  if (typeof gcPaint === 'function') gcPaint();
+  return am;
+}
+async function gcAskChat(c, i, mode, opts) {
+  const um = c.msgs[i]; let extra = '';
+  if (mode === 'page' || um.page) {
+    const pc = um.page || (state.activeBook ? await gcPageText() : null);
+    if (pc) extra += `\nThe user is reading «${pc.bt}». Pages ${pc.from}–${pc.to} (the user has not read further — never reveal later events):\n"""${pc.text}"""\nAnswer about these pages when the question is about them.`;
+  }
+  const contents = gcHistory(c, i);
+  const parts = [];
+  (um.files || gc.att.filter((a) => a.mid === um.id)).forEach((a) => parts.push({ inline_data: { mime_type: a.mime, data: a.b64 } }));
+  if (opts.audio) parts.push({ inline_data: { mime_type: 'audio/wav', data: opts.audio } });
+  parts.push({ text: opts.audio ? 'The attached audio is my message (Kurdish, Arabic or English). Answer it as a spoken reply: short, natural, no lists or symbols. JSON: {"heard":"exactly what I said","answer":"your spoken answer"}' : String(um.t || '(see attachment)') });
+  contents.push({ role: 'user', parts });
+  if (mode === 'web' && !opts.audio) {
+    try {
+      const t = await aiCall({ contents, system: gcSystem('Use Google Search for current facts and cite naturally.' + extra), tools: [{ google_search: {} }], models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'], kind: 'chat', fresh: true });
+      const src = ((ai.lastGround && ai.lastGround.groundingChunks) || []).map((g) => g.web).filter(Boolean).slice(0, 8).map((w) => ({ t: w.title || w.uri, u: w.uri }));
+      return { t, src };
+    } catch (e) { if (e.status === 'nokey' || !(e.tool || e.status === 429 || e.status === 400 || e.status === 403)) throw e; const t = await aiCall({ contents, system: gcSystem(extra), kind: 'chat', fresh: true }); return { t: '⚠️ گەڕانی وێب ئێستا بەردەست نییە، ئەمە وەڵامی بێ گەڕانە:\n\n' + t }; }
+  }
+  if (opts.audio) { const r = aiJ(await aiCall({ contents, system: gcSystem(extra), json: true, kind: 'chat', fresh: true })); return { t: String(r.answer || ''), heard: String(r.heard || '').trim() }; }
+  return { t: await aiCall({ contents, system: gcSystem(extra), kind: gc.deep ? 'text' : 'chat', fresh: true }) };
+}
+async function gcPageText() {
+  if (!state.activeBook) return null;
+  const vis = visiblePages(), max = typeof k17ShieldMax === 'function' ? k17ShieldMax() : Math.max(...vis);
+  const from = Math.max(1, Math.min(...vis) - 1), to = Math.min(totalPages(), Math.max(...vis) + 1, Math.max(max, Math.max(...vis)));
+  let text = ''; for (let p = from; p <= to; p++) { const t = (await textOfPage(p)).trim(); if (t) text += `\n[لاپەڕە ${p}]\n${t.slice(0, 7000)}\n`; }
+  return text.trim() ? { bid: state.activeBook.id, bt: state.activeBook.title, from, to, text: text.slice(0, 40000) } : null;
+}
+/* ✍️ Kurdish proofreader */
+async function gcAskFix(text) {
+  const r = aiJ(await aiCall({ json: true, kind: 'chat', fresh: true, system: AI_KU_RULES, prompt: `Proofread this Kurdish (Sorani) text. Fix spelling, the Kurdish letters (ڕ ڵ ێ ۆ ە ی ک — never ي ك ة or ه for ە), spacing, punctuation and clear grammar mistakes. Keep the meaning, words and style; do not rewrite good sentences.\nJSON: {"fixed":"the corrected text","changes":[{"from":"","to":"","why":"short Kurdish reason"}],"note":"one short Kurdish sentence"}\n\nText:\n${text}` }));
+  const fixed = String(r.fixed || text);
+  return { t: fixed, fix: { from: String(text).slice(0, 9000), note: String(r.note || ''), why: (r.changes || []).slice(0, 12).map((x) => `${x.from} ← ${x.to}${x.why ? ': ' + x.why : ''}`) } };
+}
+/* word diff for the proofreader view */
+function gcDiff(a, b) {
+  const A = String(a).split(/(\s+)/), B = String(b).split(/(\s+)/), n = A.length, m = B.length;
+  if (n * m > 400000) return { a: escapeHtml(a), b: escapeHtml(b) };
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  let i = 0, j = 0, oa = '', ob = '';
+  while (i < n && j < m) { if (A[i] === B[j]) { oa += escapeHtml(A[i]); ob += escapeHtml(B[j]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) { oa += /\S/.test(A[i]) ? `<del>${escapeHtml(A[i])}</del>` : A[i]; i++; } else { ob += /\S/.test(B[j]) ? `<ins>${escapeHtml(B[j])}</ins>` : B[j]; j++; } }
+  for (; i < n; i++) oa += /\S/.test(A[i]) ? `<del>${escapeHtml(A[i])}</del>` : A[i];
+  for (; j < m; j++) ob += /\S/.test(B[j]) ? `<ins>${escapeHtml(B[j])}</ins>` : B[j];
+  return { a: oa, b: ob };
+}
+/* ---------------- 📚 your whole library ---------------- */
+async function gcSig(entry, ocr) {
+  const { book, state: bs } = entry; if (ocr === undefined) ocr = await loadOcrData(book.id).catch(() => null);
+  return [book.kind || 'pdf', book.totalPages, book.kind === 'epub' ? JSON.stringify(bs.epub || {}) : '', ocr && ocr.pages ? Object.keys(ocr.pages).length : 0].join(':');
+}
+async function gcIndexBook(entry, onProg) {
+  const { book, state: bs } = entry, key = 'gcix|' + book.id;
+  const ocr = await loadOcrData(book.id).catch(() => null);
+  const sig = await gcSig(entry, ocr);
+  const hit = await sharedGet(key).catch(() => null);
+  if (hit && hit.sig === sig && hit.v === 3) return hit;
+  let buf = null; try { buf = await storage.getPdf(book.id); } catch {}
+  const pages = [];
+  if (buf) {
+    let doc = null;
+    try {
+      if ((book.kind || 'pdf') === 'epub') { doc = new EpubDoc(buf.slice(0), bs.epub); await doc.load(); }
+      else doc = new OcrAwareDoc(await pdfjsLib.getDocument({ data: buf.slice(0) }).promise, ocr || { v: 1, pages: {} });
+      const N = Math.min(doc.numPages, 1500);
+      for (let p = 1; p <= N; p++) {
+        let t = '';
+        try { const pg = await doc.getPage(p); const tc = await pg.getTextContent(); t = tc.items.map((x) => x.str + (x.hasEOL ? '\n' : ' ')).join(''); if (pg.cleanup) pg.cleanup(); } catch {}
+        if (t.trim().length < 25 && ocr && ocr.pages && ocr.pages[p]) t = (ocr.pages[p].lines || []).map((l) => l.text).join('\n');
+        pages.push(t.replace(/[ \t]+/g, ' ').slice(0, 9000));
+        if (p % 8 === 0) { await sleep(0); if (onProg) onProg(p / N); }
+      }
+    } catch (e) { console.warn('gc index', book.title, e && e.message); }
+    try { const d = doc && (doc.inner || doc); d && d.destroy && d.destroy(); } catch {}
+  }
+  const rec = { id: key, v: 3, sig, bid: book.id, t: book.title, pages, at: Date.now() };
+  await sharedPut(rec).catch(() => {});
+  return rec;
+}
+async function gcLibrary(onProg) {
+  const all = await storage.getAllBooksWithStates(), out = [];
+  gc.ix.total = all.length; gc.ix.done = 0;
+  for (const e of all) {
+    if (typeof fzLoc === 'function' && fzLoc().borrowed[e.book.id]) { gc.ix.done++; continue; }
+    const rec = await gcIndexBook(e); gc.ix.done++;
+    const read = Math.max(e.state.progressPage || 0, e.state.currentPage || 0), fin = progressPct(e.state, e.book.totalPages) >= 100 || !!(stats.finished && stats.finished[e.book.id]);
+    out.push({ rec, max: settings.gcSpoil || fin ? rec.pages.length : Math.max(1, read + 1), title: e.book.title, color: (spineColorMap()[e.book.id] || fallbackSpineColor(e.book.id)) });
+    if (onProg) onProg(gc.ix.done, gc.ix.total);
+  }
+  return out;
+}
+async function gcAskLibrary(c, i, onProg) {
+  const q = String(c.msgs[i].t || '').trim();
+  onProg('📚 کتێبخانەکەت دەخوێندرێتەوە...');
+  const lib = await gcLibrary((d, n) => onProg(`📚 ئامادەکردنی کتێبخانە: ${toKuDigits(d)} لە ${toKuDigits(n)}`));
+  const withText = lib.filter((b) => b.rec.pages.some((t) => t.trim().length > 40)), noText = lib.length - withText.length;
+  if (!withText.length) return { t: `📚 هیچ کتێبێکت نووسینی نییە بۆ گەڕان${noText ? ` (${toKuDigits(noText)} کتێب سکانکراون — بۆ ئەوانە سەرەتا 🔤 OCR بکە)` : ''}.` };
+  onProg('🔎 وشەکانی گەڕان دیاری دەکرێن...');
+  let terms = [];
+  try { const r = aiJ(await aiCall({ json: true, kind: 'fast', system: AI_NEUTRAL_RULES, prompt: `A reader asks about their own books: «${q}»\nGive search terms to find relevant pages in Kurdish (Sorani, Arabic script), Arabic, Persian and English books: the key words, their Sorani spelling variants and inflected forms (e.g. with ەکە، ی، ان), close synonyms, and translations. Single words or 2-word phrases, max 22.\nJSON: {"terms":["..."]}` })); terms = (r.terms || []).map((t) => msNorm(String(t)).trim()).filter((t) => t.length > 1); } catch (e) { if (e.status === 'nokey' || gcIsNet(e)) throw e; }
+  msTokens(q).forEach((t) => { if (t.length > 2) terms.push(t); });
+  terms = [...new Set(terms)].slice(0, 30);
+  onProg(`🔎 لە ${toKuDigits(withText.length)} کتێبدا دەگەڕێت...`);
+  const hits = [], df = new Map();
+  withText.forEach((b) => b.rec.pages.slice(0, b.max).forEach((raw, k) => {
+    if (!raw || raw.length < 30) return; const t = msNorm(raw); let sc = 0, first = -1, seen = 0;
+    terms.forEach((w) => { let at = t.indexOf(w), n = 0; while (at >= 0 && n < 4) { n++; if (first < 0 || at < first) first = at; at = t.indexOf(w, at + w.length); } if (n) { seen++; sc += Math.min(n, 3) * (w.includes(' ') ? 2.2 : 1); df.set(w, (df.get(w) || 0) + 1); } });
+    if (sc) hits.push({ b, p: k + 1, sc: sc * (1 + seen * 0.35), first, raw });
+  }));
+  if (!hits.length) return { t: `🔎 لە ${toKuDigits(withText.length)} کتێبەکەتدا هیچ شوێنێک دەربارەی ئەمە نەدۆزرایەوە.${noText ? ` (${toKuDigits(noText)} کتێب نووسینیان نییە — OCR پێویستە)` : ''}${settings.gcSpoil ? '' : '\nتەنها ئەو لاپەڕانە گەڕان کە خوێندووتن.'}` };
+  hits.sort((a, b) => b.sc - a.sc);
+  const per = new Map(), top = [];
+  for (const h of hits) { const n = per.get(h.b.rec.bid) || 0; if (n >= 5) continue; per.set(h.b.rec.bid, n + 1); top.push(h); if (top.length >= 26) break; }
+  const snip = top.map((h, i) => { const s = Math.max(0, h.first - 380); return `[${i}] «${h.b.title}» — page ${h.p}\n${h.raw.slice(s, s + 900).replace(/\s+/g, ' ')}`; }).join('\n\n');
+  onProg('✍️ وەڵام دەنووسرێت...');
+  const r = aiJ(await aiCall({ json: true, kind: 'chat', fresh: true, system: gcSystem('You answer only from the excerpts of the user\'s own books given below.'), prompt: `My question about my own books: «${q}»\nExcerpts found in my library (book, page):\n${snip}\n\nAnswer from these excerpts only (say clearly if they do not really answer it). In "refs" list the most relevant excerpts by number, best first (max 6), each with an EXACT short quote (≤ 25 words) copied from that excerpt.\nJSON: {"answer":"markdown answer in my language","refs":[{"i":0,"quote":""}]}` }));
+  const refs = (r.refs || []).map((x) => { const h = top[Number(x.i)]; return h ? { b: h.b.rec.bid, bt: h.b.title, p: h.p, q: String(x.quote || '').slice(0, 220), c: h.b.color } : null; }).filter(Boolean).slice(0, 6);
+  return { t: String(r.answer || ''), refs, note: `${toKuDigits(withText.length)} کتێب گەڕا${noText ? ` · ${toKuDigits(noText)} بێ نووسین` : ''}` };
+}
+/* ---------------- ⏱️ whole-book jobs in the background ---------------- */
+async function gcJobPlan(bid, instr) {
+  const all = await storage.getAllBooksWithStates(), e = all.find((x) => x.book.id === bid); if (!e) throw new Error('book');
+  const rec = await gcIndexBook(e), read = Math.max(e.state.progressPage || 0, e.state.currentPage || 0), fin = progressPct(e.state, e.book.totalPages) >= 100;
+  const max = settings.gcSpoil || fin ? rec.pages.length : Math.max(1, read);
+  const chunks = []; let cur = null;
+  for (let p = 1; p <= max; p++) { const t = rec.pages[p - 1] || ''; if (!cur) cur = { from: p, to: p, n: 0 }; cur.to = p; cur.n += t.length; if (cur.n > 55000) { chunks.push(cur); cur = null; } }
+  if (cur && cur.n > 0) chunks.push(cur);
+  if (!chunks.length || chunks.every((c) => c.n < 50)) throw Object.assign(new Error('notext'), { notext: true });
+  return { id: uid('j'), bid, bt: e.book.title, instr, chunks: chunks.map((c) => ({ from: c.from, to: c.to })), i: 0, notes: [], st: 'run', at: Date.now(), max };
+}
+async function gcJobStart(c, instr) {
+  const bid = c.bid || (state.activeBook && state.activeBook.id); if (!bid) { showToast('📖 سەرەتا کتێبێک بکەرەوە', 'info'); return; }
+  let job; try { job = await gcJobPlan(bid, instr); } catch (e) { showToast(e.notext ? '📖 ئەم کتێبە نووسینی نییە — سەرەتا OCR بکە' : '⚠️ ' + (e.message || e), 'error'); return; }
+  const n = job.chunks.length + 1;
+  if (!(await confirmDialog({ title: '⏱️ کار لەسەر هەموو کتێبەکە', message: `«${job.bt}» (لاپەڕە ١ تا ${toKuDigits(job.max)}) بە ${toKuDigits(job.chunks.length)} بەش دەخوێندرێتەوە: نزیکەی ${toKuDigits(n)} داواکاری Gemini. لە پشتەوە کار دەکات و تۆ دەتوانیت بەردەوام بیت. کاتێک تەواو بوو ئاگادارت دەکاتەوە.`, okText: '▶️ دەستپێکردن' }))) return;
+  job.cid = c.id;
+  const um = { id: uid('m'), r: 'u', t: instr, at: Date.now(), mode: 'job', att: '⏱️ هەموو کتێبەکە' };
+  c.msgs.push(um); if (!c.t) c.t = instr.slice(0, 46); if (!c.bid) { c.bid = bid; c.bt = job.bt; }
+  await gcPut(c); gc.job = job; await sharedPut({ id: 'gcjob', job }); gcJobRun();
+}
+async function gcJobRun() {
+  const job = gc.job; if (!job || job.st !== 'run' || job.running) return; job.running = true;
+  try {
+    const rec = await sharedGet('gcix|' + job.bid); if (!rec) throw new Error('index');
+    while (job.st === 'run' && job.i < job.chunks.length) {
+      if (navigator.onLine === false) { await sleep(5000); continue; }
+      const ch = job.chunks[job.i]; let text = '';
+      for (let p = ch.from; p <= ch.to; p++) if (rec.pages[p - 1]) text += `\n[page ${p}]\n${rec.pages[p - 1]}`;
+      try {
+        const out = await aiCall({ kind: 'fast', fresh: true, system: AI_NEUTRAL_RULES, prompt: `Task from the reader: «${job.instr}»\nThis is part ${job.i + 1} of ${job.chunks.length} of the book «${job.bt}» (pages ${ch.from}–${ch.to}). Write compact notes for the task from THIS part only, in the reader's language (Sorani Kurdish if unsure), with page numbers in brackets like [p.12]. If nothing in this part is relevant, reply exactly NONE.\n"""${text}"""` });
+        if (!/^\s*NONE\s*$/i.test(out)) job.notes.push(`(لاپەڕە ${ch.from}–${ch.to})\n${out.trim()}`);
+        job.i++; gcCount();
+      } catch (e) { if (e.status === 429 || e.daily || e.status === 'nokey') { job.st = 'err'; job.err = aiFriendlyError(e); break; } if (gcIsNet(e)) { await sleep(5000); continue; } job.fails = (job.fails || 0) + 1; if (job.fails > 3) { job.st = 'err'; job.err = aiFriendlyError(e); break; } await sleep(3000); continue; }
+      await sharedPut({ id: 'gcjob', job: Object.assign({}, job, { running: false }) }).catch(() => {});
+      if (typeof gcPaintJob === 'function') gcPaintJob();
+      await sleep(1200);
+    }
+    if (job.st === 'run') {
+      let final;
+      try { final = await aiCall({ kind: 'chat', fresh: true, system: gcSystem(), prompt: `Task: «${job.instr}» about the book «${job.bt}». Here are notes gathered from every part of the book in order:\n\n${job.notes.join('\n\n').slice(0, 300000) || '(no relevant notes were found)'}\n\nWrite the final complete answer to the task, well organised, keeping page references like [p.12].` }); gcCount(); }
+      catch (e) { final = '⚠️ کۆکردنەوەی کۆتایی سەرکەوتوو نەبوو: ' + aiFriendlyError(e) + '\n\n' + job.notes.join('\n\n'); }
+      job.st = 'done';
+      const c = await gcGet(job.cid);
+      if (c) { c.msgs.push({ id: uid('m'), r: 'm', t: gcClean(final), at: Date.now(), mode: 'job', att: `⏱️ ${toKuDigits(job.chunks.length)} بەش` }); await gcPut(c); if (gc.conv && gc.conv.id === c.id) gc.conv = c; }
+      showToast(`✅ کارەکەی «${job.bt}» تەواو بوو — ✦ Gemini بکەرەوە`, 'success');
+    } else if (job.st === 'err') {
+      const c = await gcGet(job.cid); if (c) { c.msgs.push({ id: uid('m'), r: 'm', t: `⚠️ کارەکە وەستا لە بەشی ${toKuDigits(job.i + 1)}: ${job.err}. دواتر ▶️ بەردەوامبوون دابگرە.`, at: Date.now(), st: 'err', mode: 'job' }); await gcPut(c); }
+    }
+  } catch (e) { console.warn('gc job', e); job.st = 'err'; job.err = String(e.message || e); }
+  job.running = false;
+  await sharedPut({ id: 'gcjob', job }).catch(() => {});
+  if (typeof gcPaintJob === 'function') gcPaintJob(); if (typeof gcPaint === 'function') gcPaint();
+}
+/* ---------------- 📴 offline queue ---------------- */
+let gcQBusy = false;
+function gcQueueKick() { if (navigator.onLine !== false) setTimeout(gcQueueRun, 400); }
+async function gcQueueRun() {
+  if (gcQBusy || navigator.onLine === false) return; gcQBusy = true;
+  try {
+    for (const meta of gcList()) {
+      const c = await gcGet(meta.id); if (!c) continue;
+      for (let i = 0; i < c.msgs.length; i++) {
+        const m = c.msgs[i]; if (m.r !== 'u' || m.st !== 'queued') continue;
+        if (navigator.onLine === false) return;
+        delete m.st; if (gc.conv && gc.conv.id === c.id) gc.conv = c;
+        const am = await gcAnswer(c, i); if (m.st === 'queued') return;
+        if (am && !am.st) showToast('📴→✅ پرسیارێکی لە ڕیزدا وەڵام درایەوە', 'success');
+      }
+    }
+  } finally { gcQBusy = false; }
+}
+
+/* =====================================================================
+   PART 27b — ✦ GEMINI CHAT (screen)
+   ===================================================================== */
+const GC_MODES = [['chat', '✦ ئاسایی', 'هەر پرسیارێک'], ['books', '📚 کتێبەکانم', 'لە هەموو کتێبخانەکەت دەگەڕێت'], ['page', '📖 لاپەڕەکە', 'لاپەڕەکانی ئێستا دەبنە سەرچاوە'], ['web', '🌐 وێب', 'گەڕان لە ئینتەرنێت (ڕۆژانە ٥٠٠ جار)'], ['fix', '✍️ ڕاستکردنەوە', 'نووسینی کوردی ڕاست دەکاتەوە']];
+const gcU = { drawer: false, mem: false, sheet: null, q: '', scope: 'pages', rec: null, v: null, undo: null };
+function gcIsOpen() { const m = $('modal-gc'); return !!(m && !m.classList.contains('hidden')); }
+function gcTheme() { const t = settings.gcTheme; return TX_THEMES.some((x) => x[0] === t) ? t : 'gold'; }
+async function openGemini(opts = {}) {
+  if (!(typeof aiKey === 'function' && aiKey())) { aiRequireKey(); return; }
+  closeAllPanels(); openModal('modal-gc'); gcLoadIdx();
+  const bid = state.activeBook ? state.activeBook.id : '';
+  if (opts.cid) gc.conv = await gcGet(opts.cid);
+  else if (!gc.conv || gc.conv.del || (gc.conv.bid || '') !== bid) {
+    const last = gcList().find((m) => (m.bid || '') === bid);
+    gc.conv = last ? await gcGet(last.id) : null;
+    if (!gc.conv) gc.conv = gcNewConv(bid, state.activeBook ? state.activeBook.title : '');
+  }
+  if (opts.mode) gc.mode = opts.mode;
+  if (gc.mode === 'page' && !state.activeBook) gc.mode = 'chat';
+  gcRender();
+  if (opts.text) { const ta = $('gc-in'); ta.value = opts.text; gcGrow(ta); }
+  setTimeout(() => { const ta = $('gc-in'); if (ta && !matchMedia('(pointer:coarse)').matches) ta.focus(); }, 80);
+}
+function gcRender() {
+  const root = $('gc-root'); if (!root) return;
+  const th = gcTheme(); root.dataset.theme = th; const mb = root.closest('.modal-box'); if (mb) mb.dataset.txTheme = th;
+  root.querySelector('.gc-themes').innerHTML = TX_THEMES.map(([k, n]) => `<button class="tx-dot d-${k} ${k === th ? 'on' : ''}" data-gc="theme:${k}" title="${n}" aria-label="${n}"></button>`).join('');
+  $('gc-modes').innerHTML = GC_MODES.map(([k, t, d]) => `<button class="${gc.mode === k ? 'on' : ''} ${k === 'web' ? 'web' : ''}" data-gc="mode:${k}" title="${d}" ${k === 'page' && !state.activeBook ? 'disabled' : ''}>${t}</button>`).join('') + `<button class="${gcU.v ? 'on' : ''}" data-gc="voice" title="قسەکردن و گوێگرتنی بەردەوام">🎧</button>`;
+  gcPaintHead(); gcPaint(true); gcPaintAtt(); gcPaintTools(); gcPaintJob(); gcPaintSync();
+  $('gc-drawer').classList.toggle('hidden', !gcU.drawer); if (gcU.drawer) gcPaintDrawer();
+  $('gc-mem').classList.toggle('hidden', !gcU.mem); if (gcU.mem) gcPaintMem();
+}
+function gcPaintHead() {
+  const c = gc.conv, h = $('gc-title'); if (!h) return;
+  h.textContent = (c && c.t) || 'گفتوگۆی نوێ';
+  $('gc-sub').textContent = [c && c.bt ? '📌 ' + c.bt : '', `ئەمڕۆ: ${toKuDigits(gcCountToday())} پرسیار`, ai.working ? ai.working.replace(/^models\//, '') : ''].filter(Boolean).join(' · ');
+}
+function gcStrip(t) { return String(t || '').replace(/\*\*|__|`|^#+\s*|^[-*•]\s+/gm, '').replace(/\[\[[^\]]*\]\]/g, ''); }
+function gcMsgHtml(m, i, c) {
+  if (m.r === 'u') {
+    return `<div class="gc-m u"><div class="gc-b">${m.att ? `<span class="gc-chip">${escapeHtml(m.att)}</span>` : ''}${m.page ? `<span class="gc-chip">📖 لاپەڕە ${toKuDigits(m.page.from)}–${toKuDigits(m.page.to)}</span>` : ''}<span dir="auto">${escapeHtml(m.t || '').replace(/\n/g, '<br>')}</span></div>${m.st === 'queued' ? '<small class="gc-q">⏳ لە ڕیزدایە — کاتێک ئینتەرنێت هاتەوە خۆی دەنێردرێت</small>' : ''}</div>`;
+  }
+  if (m.st === 'wait') return `<div class="gc-m a"><div class="gc-b">${m.t ? `<small class="gc-prog">${escapeHtml(m.t)}</small>` : ''}<div class="tx-wait sm"><i></i><i></i><i></i></div></div></div>`;
+  if (m.st === 'err') return `<div class="gc-m a"><div class="gc-b err"><span dir="auto">${escapeHtml(m.t)}</span><div class="gc-acts"><button data-gc="regen:${i}">🔁 دووبارە</button></div></div></div>`;
+  let body;
+  if (m.fix) {
+    const d = gcDiff(m.fix.from, m.t);
+    body = `<div class="gc-fix"><div><small>پێشتر</small><p dir="auto" class="old">${d.a}</p></div><div><small>ڕاستکراوە</small><p dir="auto" class="new">${d.b}</p></div>${m.fix.why && m.fix.why.length ? `<details><summary>${toKuDigits(m.fix.why.length)} گۆڕانکاری</summary><ul>${m.fix.why.map((w) => `<li dir="auto">${escapeHtml(w)}</li>`).join('')}</ul></details>` : '<p class="gc-ok">✅ هیچ هەڵەیەک نەدۆزرایەوە</p>'}${m.fix.note ? `<small dir="auto">${escapeHtml(m.fix.note)}</small>` : ''}</div>`;
+  } else body = `<div class="gc-md" dir="auto">${aiMd(m.t)}</div>`;
+  const src = m.src && m.src.length ? `<div class="gc-src"><small>🌐 سەرچاوە:</small>${m.src.map((s) => `<a href="${escapeHtml(s.u)}" target="_blank" rel="noopener">${escapeHtml(String(s.t).replace(/^www\./, '').slice(0, 30))}</a>`).join('')}</div>` : '';
+  const refs = m.refs && m.refs.length ? `<div class="gc-refs">${m.refs.map((r, k) => `<div class="gc-ref"><i style="background:${escapeHtml(r.c || '#7a1f1f')}"></i><div><b>«${escapeHtml(r.bt)}» · لاپەڕە ${toKuDigits(r.p)}</b>${r.q ? `<q dir="auto">${escapeHtml(r.q)}</q>` : ''}</div><button data-gc="goto:${i}:${k}">📖 بڕۆ بۆی</button></div>`).join('')}</div>` : '';
+  return `<div class="gc-m a"><div class="gc-b">${m.att ? `<span class="gc-chip">${escapeHtml(m.att)}</span>` : ''}${body}${refs}${src}${m.note ? `<small class="gc-note">${escapeHtml(m.note)}</small>` : ''}
+    <div class="gc-acts"><button data-gc="say:${i}">🔊</button><button data-gc="copy:${i}">📋</button>${m.mode !== 'job' ? `<button data-gc="regen:${i}">🔁</button>` : ''}<button data-gc="star:${i}">⭐</button><button class="gift" data-gc="gift:${i}">🎁 بیکە بە</button></div></div></div>`;
+}
+function gcPaint(force) {
+  const box = $('gc-thread'); if (!box || !gcIsOpen()) return;
+  const c = gc.conv, msgs = (c && c.msgs) || [];
+  const html = msgs.length ? msgs.map((m, i) => gcMsgHtml(m, i, c)).join('') : gcEmptyHtml();
+  if (!force && html === gc.rendered) return; gc.rendered = html;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  box.innerHTML = html;
+  if (atBottom || force) box.scrollTop = box.scrollHeight;
+  gcPaintHead();
+}
+function gcEmptyHtml() {
+  const b = state.activeBook, ideas = gc.mode === 'books' ? ['لە کام کتێبمدا باسی تەنیایی کراوە؟', 'کام کتێبم باسی مێژووی کوردستان دەکات؟', 'ڕستەیەکی جوان دەربارەی هیوا لە کتێبەکانمدا بدۆزەرەوە']
+    : gc.mode === 'fix' ? ['ئه‌و روژه‌ کچه‌که‌ هات بو مالی ئیمه‌', 'من دوێنی چوم بو بازار و کتیبێکم کری'] : gc.mode === 'web' ? ['ئەمڕۆ چ هەواڵێکی گرنگ هەیە؟', 'باشترین ڕۆمانە کوردییەکانی ئەم ساڵ کامانەن؟']
+    : b ? [`پوختەی ئەم لاپەڕانەم بۆ بنووسە`, `ئەم کارەکتەرە بۆچی وای کرد؟`, `وشە قورسەکانی ئەم لاپەڕەیە ڕوون بکەرەوە`] : ['کتێبێکی باشم بۆ پێشنیار بکە', 'چۆن خوێندنەوەی ڕۆژانە بکەم بە خوو؟', 'هۆنراوەیەکی کورت دەربارەی بەفر بنووسە'];
+  const tip = { chat: 'هەر پرسیارێکت هەیە بیکە — بە کوردی، عەرەبی یان ئینگلیزی.', books: '📚 لە هەموو کتێبەکانت دەگەڕێت و ناوی کتێب، لاپەڕە و دێڕەکەت پیشان دەدات. تەنها لەو لاپەڕانەی خوێندووتن (⚙️ دەتوانیت بیگۆڕیت).', page: '📖 لاپەڕەکانی ئێستا دەبنە سەرچاوەی وەڵام. بۆ هەموو کتێبەکە ⏱️ هەڵبژێرە.', web: '🌐 وەڵام لە ئینتەرنێتەوە، لەگەڵ سەرچاوەکان.', fix: '✍️ نووسینێکی کوردی دابنێ، هەڵەکانی ڕاست دەکرێنەوە و پیشانت دەدرێن.' }[gc.mode];
+  return `<div class="gc-empty"><div class="gc-logo">✦</div><p>${tip}</p><div class="gc-ideas">${ideas.map((x) => `<button data-gc="idea" dir="auto">${escapeHtml(x)}</button>`).join('')}</div></div>`;
+}
+function gcPaintAtt() {
+  const a = $('gc-attbar'); if (!a) return;
+  const items = gc.att.filter((x) => !x.mid).map((x, i) => `<span class="gc-chip">${escapeHtml(x.label)} <button data-gc="unatt:${i}">✕</button></span>`);
+  if (gc.pageCtx) items.push(`<span class="gc-chip">📖 «${escapeHtml(gc.pageCtx.bt)}» ${toKuDigits(gc.pageCtx.from)}–${toKuDigits(gc.pageCtx.to)} <button data-gc="unpage">✕</button></span>`);
+  if (gc.mode === 'page' && state.activeBook) items.push(`<span class="gc-scope"><button class="${gcU.scope === 'pages' ? 'on' : ''}" data-gc="scope:pages">📄 ئەم لاپەڕانە</button><button class="${gcU.scope === 'book' ? 'on' : ''}" data-gc="scope:book">⏱️ هەموو کتێبەکە</button></span>`);
+  if (gc.mode === 'books') items.push(`<label class="gc-spoil"><input type="checkbox" data-gc-spoil ${settings.gcSpoil ? 'checked' : ''}> گەڕان لە هەموو لاپەڕەکان (ئەوانەی نەتخوێندوون)</label>`);
+  a.innerHTML = items.join(''); a.classList.toggle('hidden', !items.length);
+}
+function gcPaintTools() {
+  const t = $('gc-tools'); if (!t) return;
+  t.innerHTML = `<button data-gc="dict" class="${gcU.rec ? 'rec' : ''}" title="بە دەنگ بنووسە">${gcU.rec ? '⏹️' : '🎙️'}</button><label class="gc-tool" title="وێنە">📷<input type="file" accept="image/*" id="gc-img" hidden></label><label class="gc-tool" title="فایل (PDF، نووسین)">📎<input type="file" accept="application/pdf,text/plain,.txt,.md,.csv" id="gc-file" hidden></label>${state.activeBook ? '<button data-gc="page" title="لاپەڕەکە بلکێنە">📖</button>' : ''}<button data-gc="deep" class="${gc.deep ? 'on' : ''}" title="بیرکردنەوەی قووڵ (خاوترە)">🧠</button><span class="flex-1"></span><span id="gc-sync"></span>`;
+  gcPaintSync();
+}
+function gcPaintSync() {
+  const s = $('gc-sync'); if (!s) return;
+  s.innerHTML = !fzCfg() ? '<em class="tx-cl off">📱 لەسەر ئەم ئامێرە</em>' : !fz.user ? '<em class="tx-cl off">📱 بۆ ئەکاونت لە 👥 بچۆ ژوورەوە</em>' : gc.syncErr ? `<em class="tx-cl warn" title="${escapeHtml(gc.syncErr)}">⚠️ ناچێتە ئەکاونت</em>` : gc.pend.size ? '<em class="tx-cl wait">☁️ ...</em>' : '<em class="tx-cl ok">☁️ لە ئەکاونتەکەت</em>';
+}
+function gcPaintJob() {
+  const j = gc.job, on = j && (j.st === 'run' || j.st === 'err' || j.st === 'stop') && j.i < j.chunks.length;
+  const html = on ? `<div class="gc-job ${j.st}"><span>⏱️ «${escapeHtml(j.bt)}» · ${toKuDigits(j.i)} لە ${toKuDigits(j.chunks.length)}</span><i><b style="width:${Math.round((j.i / j.chunks.length) * 100)}%"></b></i>${j.st === 'run' ? '<button data-gc="jstop">⏸️</button>' : '<button data-gc="jgo">▶️</button>'}<button data-gc="jopen">✦</button></div>` : '';
+  const a = $('gc-jobbar'); if (a) a.innerHTML = html;
+  let p = $('gc-jobpill'); if (!p) { document.body.insertAdjacentHTML('beforeend', '<div id="gc-jobpill"></div>'); p = $('gc-jobpill'); }
+  p.innerHTML = on && !gcIsOpen() ? html : ''; p.classList.toggle('show', !!(on && !gcIsOpen()));
+}
+function gcPaintDrawer() {
+  const d = $('gc-drawer'); if (!d) return; const q = gcU.q.trim().toLowerCase();
+  const L = gcList().filter((m) => !q || ((m.t || '') + ' ' + (m.last || '') + ' ' + (m.bt || '')).toLowerCase().includes(q));
+  const row = (m) => `<div class="gc-row ${gc.conv && gc.conv.id === m.id ? 'on' : ''}" data-gc="open:${m.id}">${m.bid ? `<i class="sp" style="background:${escapeHtml(spineColorMap()[m.bid] || fallbackSpineColor(m.bid))}"></i>` : '<i class="dot">💬</i>'}<div><b dir="auto">${escapeHtml(m.t || 'گفتوگۆ')}</b><small dir="auto">${escapeHtml(m.last || '')} · ${fzAgo(m.u)}</small></div><button data-gc="del:${m.id}" aria-label="سڕینەوە">✕</button></div>`;
+  const books = L.filter((m) => m.bid), gen = L.filter((m) => !m.bid);
+  d.innerHTML = `<div class="gc-dh"><b>☰ گفتوگۆکانم</b><button data-gc="drawer">✕</button></div><button class="tx-gem w-full" data-gc="new">＋ گفتوگۆی نوێ</button>
+  <input id="gc-q" class="field" placeholder="🔎 گەڕان لە گفتوگۆکان" value="${escapeHtml(gcU.q)}" autocomplete="off">
+  <div class="gc-rows">${books.length ? `<small class="gc-g">📌 چاتی کتێبەکان</small>${books.map(row).join('')}` : ''}${gen.length ? `<small class="gc-g">💬 گشتی</small>${gen.map(row).join('')}` : ''}${!L.length ? '<p class="tx-ph">هێشتا گفتوگۆیەک نییە</p>' : ''}</div>`;
+}
+function gcPaintMem() {
+  const d = $('gc-mem'); if (!d) return; const M = gcMem();
+  d.innerHTML = `<div class="gc-dh"><b>🧠 بیرەوەری</b><button data-gc="mem">✕</button></div><p class="tx-hint">ئەم شتانە لە هەموو گفتوگۆیەکدا دەزانێت. دەتوانیت لە چاتیشدا بڵێیت «بیرت بێت کە...»</p>
+  <div class="gc-rows">${M.map((m) => `<div class="gc-row"><i class="dot">🧠</i><div><b dir="auto">${escapeHtml(m.t)}</b></div><button data-gc="memdel:${m.id}">✕</button></div>`).join('') || '<p class="tx-ph">هێشتا هیچ شتێک نییە</p>'}</div>
+  <div class="k21-in"><input id="gc-memin" class="field" placeholder="بۆ نموونە: ناوم مالیکە، کورت وەڵامم بدەرەوە" dir="auto"><button class="rb !px-3" data-gc="memadd">＋</button></div>`;
+}
+function gcRefresh(id) { if (!gcIsOpen()) { gcPaintJob(); return; } if (id === 'mem') { if (gcU.mem) gcPaintMem(); return; } if (gc.conv && gc.conv.id === id) { if (gc.conv.del) gc.conv = gcNewConv(); gcPaint(true); } if (gcU.drawer) gcPaintDrawer(); }
+function gcGrow(ta) { ta.style.height = 'auto'; ta.style.height = Math.min(180, Math.max(44, ta.scrollHeight)) + 'px'; }
+/* ---------------- send ---------------- */
+async function gcSend(textArg) {
+  const ta = $('gc-in'), text = String(textArg != null ? textArg : ta.value).trim();
+  const files = gc.att.filter((a) => !a.mid);
+  if (!text && !files.length) return;
+  if (gc.mode === 'fix' && !text) { showToast('✍️ نووسینێکی کوردی بنووسە', 'info'); return; }
+  let c = gc.conv; if (!c || c.del) c = gc.conv = gcNewConv(state.activeBook ? state.activeBook.id : '', state.activeBook ? state.activeBook.title : '');
+  if (gc.mode === 'page' && gcU.scope === 'book') { ta.value = ''; gcGrow(ta); await gcJobStart(c, text); gcPaint(true); return; }
+  const um = { id: uid('m'), r: 'u', t: text, at: Date.now(), mode: gc.mode };
+  if (files.length) { files.forEach((a) => { a.mid = um.id; }); um.att = files.map((a) => a.label).join(' · '); um.files = files.map((a) => ({ mime: a.mime, b64: a.b64 })); }
+  if (gc.pageCtx) { um.page = gc.pageCtx; gc.pageCtx = null; }
+  else if (gc.mode === 'page') { um.page = await gcPageText(); }
+  if (state.activeBook && !c.bid && (gc.mode === 'page' || um.page)) { c.bid = state.activeBook.id; c.bt = state.activeBook.title; }
+  c.msgs.push(um); if (!c.t) c.t = (text || um.att || '').replace(/\s+/g, ' ').slice(0, 46);
+  if (!textArg) { ta.value = ''; gcGrow(ta); }
+  gcPaintAtt(); await gcPut(c, { local: true });
+  await gcAnswer(c, c.msgs.length - 1);
+  delete um.files; if (um.page) um.page = { bid: um.page.bid, bt: um.page.bt, from: um.page.from, to: um.page.to };
+  gc.att = gc.att.filter((a) => a.mid !== um.id); await gcPut(c);
+}
+async function gcRegen(i) {
+  const c = gc.conv; if (!c || gc.busy) return; let j = i; while (j >= 0 && c.msgs[j].r !== 'u') j--;
+  if (j < 0) return; if (c.msgs[i] && c.msgs[i].r === 'm') c.msgs.splice(i, 1);
+  const um = c.msgs[j]; if (um.page && !um.page.text && um.page.bid === (state.activeBook && state.activeBook.id)) um.page = await gcPageText();
+  await gcAnswer(c, j);
+  if (um.page) um.page = { bid: um.page.bid, bt: um.page.bt, from: um.page.from, to: um.page.to }; await gcPut(c);
+}
+/* ---------------- 🎁 turn an answer into something real ---------------- */
+function gcQuestionOf(i) { const c = gc.conv; let j = i; while (j >= 0 && c.msgs[j].r !== 'u') j--; return j >= 0 ? String(c.msgs[j].t || '') : ''; }
+function gcSheet(i) {
+  gcU.sheet = i; const fr = typeof fz !== 'undefined' && fz.user ? Object.values(fz.friends).filter((f) => f.u) : [];
+  $('gc-sheet').classList.remove('hidden');
+  $('gc-sheet').innerHTML = `<div class="tx-sheet-box gc-sb"><div class="tx-sheet-head"><b>🎁 ئەم وەڵامە بکە بە...</b><button data-gc="unsheet">✕</button></div>
+  <div class="gc-gifts"><button data-gc="g:cards"><span>🃏</span>فلێشکارت<small>${state.activeBook ? 'بۆ ' + escapeHtml(state.activeBook.title) : 'کتێبێک بکەرەوە'}</small></button>
+  <button data-gc="g:note"><span>📝</span>تێبینی لەسەر لاپەڕە<small>${state.activeBook ? 'لاپەڕە ' + toKuDigits(state.bookState.currentPage) : 'کتێبێک بکەرەوە'}</small></button>
+  <button data-gc="g:book"><span>📕</span>کتێب لە ڕەفەکەت<small>EPUB</small></button><button data-gc="g:pdf"><span>📄</span>PDF / چاپ<small>Save to Files</small></button>
+  <button data-gc="g:save"><span>⭐</span>پاشەکەوت<small>لە ⭐ ی وەرگێڕ</small></button><button data-gc="g:conv"><span>📚</span>هەموو گفتوگۆکە<small>وەک کتێب</small></button></div>
+  ${fr.length ? `<small class="gc-g">👥 بینێرە بۆ</small><div class="gc-gifts">${fr.map((f) => `<button data-gc="g:fr:${f.id}"><span>${f.u.av || '🙂'}</span>${escapeHtml(f.u.n || '')}<small>${fzOnline(f.u) ? '🟢' : '⚪'}</small></button>`).join('')}</div>` : ''}</div>`;
+}
+async function gcGift(kind, arg) {
+  const c = gc.conv, i = gcU.sheet, m = c && c.msgs[i]; $('gc-sheet').classList.add('hidden'); if (!m) return;
+  const q = gcQuestionOf(i), title = (c.t || 'Gemini').slice(0, 60);
+  try {
+    if (kind === 'cards' || kind === 'note') {
+      if (!state.activeBook) { showToast('📖 سەرەتا کتێبێک بکەرەوە', 'info'); return; }
+      const bs = state.bookState;
+      if (kind === 'note') {
+        const p = bs.currentPage; (bs.stickyNotes[p] = bs.stickyNotes[p] || []).push({ id: uid('sn_'), x: 0.06, y: 0.07, text: ('✦ ' + q + '\n' + gcStrip(m.t)).slice(0, 1800), color: '#bae6fd', expanded: false, createdAt: Date.now() });
+        storage.saveBookState(bs); try { renderStickyNotesOnSlot('left'); if (!state.single) renderStickyNotesOnSlot('right'); } catch {}
+        showToast(`📝 تێبینی لەسەر لاپەڕە ${toKuDigits(p)} دانرا`, 'success'); return;
+      }
+      showToast('🃏 فلێشکارت دروست دەکرێت...', 'info');
+      const r = aiJ(await aiCall({ json: true, kind: 'fast', fresh: true, system: AI_NEUTRAL_RULES, prompt: `Make 4–8 study flashcards from this Q&A for a Kurdish reader. Front = short question or term, Back = clear Sorani answer (max 2 sentences).\nQ: ${q}\nA: ${gcStrip(m.t).slice(0, 8000)}\nJSON: {"cards":[{"front":"","back":""}]}` }));
+      const cards = (r.cards || []).filter((x) => x && x.front && x.back).slice(0, 10);
+      cards.forEach((x) => bs.flashcards.push({ id: uid('fc_'), front: String(x.front).slice(0, 200), back: String(x.back).slice(0, 500), mastered: false, page: bs.currentPage, ai: true }));
+      storage.saveBookState(bs); showToast(`🃏 ${toKuDigits(cards.length)} فلێشکارت زیاد کرا بۆ «${state.activeBook.title}»`, 'success'); return;
+    }
+    if (kind === 'save') { txSaveNow({ s: q || title, t: gcStrip(m.t).slice(0, 2900), sl: 'auto', tl: 'ckb', f: 'Gemini' }); showToast('⭐ پاشەکەوت کرا — لە 🌐 ← ⭐ بەشی Gemini', 'success'); return; }
+    if (kind === 'pdf') { gcPrint(title, [{ q, a: m.t }]); return; }
+    if (kind === 'book' || kind === 'conv') {
+      const items = kind === 'conv' ? gcPairs(c) : [{ q, a: m.t }];
+      const name = await confirmDialog({ title: '📕 ناوی کتێبەکە', message: 'ئەم ناوە لەسەر بەرگ و ڕەفەکەت دەردەکەوێت', okText: 'دروستکردن', input: title });
+      if (name === false || name == null) return;
+      const t = String(name === true ? title : name).trim() || title;
+      const buf = gcEpub(t, items); const id = await handleEpubUpload(buf.buffer, t + '.epub', { open: false });
+      if (id) { showToast(`📕 «${t}» خرایە ڕەفەکەت`, 'success'); try { renderBookshelf(); } catch {} }
+      return;
+    }
+    if (kind === 'fr') { await fzSendMsg(arg, { t: 'x', s: (`✦ ${q ? q.slice(0, 160) + '\n— ' : ''}${gcStrip(m.t)}`).slice(0, 1000) }); showToast('📤 نێردرا بۆ ' + fzName(arg), 'success'); return; }
+  } catch (e) { showToast(e && e.code ? fzErr(e) : aiFriendlyError(e), 'error'); }
+}
+function gcPairs(c) { const out = []; let q = ''; (c.msgs || []).forEach((m) => { if (m.r === 'u') q = m.t; else if (m.t && !m.st) { out.push({ q, a: m.t }); q = ''; } }); return out; }
+function gcXhtml(items) { return items.map((x) => `${x.q ? `<h2>${escapeHtml(x.q)}</h2>` : ''}<div class="a">${aiMd(x.a).replace(/ class="[^"]*"/g, '')}</div>`).join('<hr/>'); }
+/** a real EPUB 3 (right-to-left, Kurdish) built in the browser */
+function gcEpub(title, items) {
+  const enc = (s) => fflate.strToU8(s), id = 'urn:uuid:' + uid('gc'), now = new Date().toISOString().replace(/\.\d+Z$/, 'Z'), T = escapeHtml(title);
+  const page = (body) => `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ckb" lang="ckb" dir="rtl"><head><meta charset="utf-8"/><title>${T}</title><link rel="stylesheet" href="s.css"/></head><body dir="rtl">${body}</body></html>`;
+  const files = {
+    mimetype: [enc('application/epub+zip'), { level: 0 }],
+    'META-INF/container.xml': [enc('<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'), { level: 6 }],
+    'OEBPS/content.opf': [enc(`<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="ckb" dir="rtl"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">${id}</dc:identifier><dc:title>${T}</dc:title><dc:language>ckb</dc:language><dc:creator>${escapeHtml(settings.readerName || 'کتێبخانەکەم')} · Gemini</dc:creator><meta property="dcterms:modified">${now}</meta></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="css" href="s.css" media-type="text/css"/></manifest><spine page-progression-direction="rtl"><itemref idref="c1"/></spine></package>`), { level: 6 }],
+    'OEBPS/nav.xhtml': [enc(page(`<nav epub:type="toc" id="toc"><h1>${T}</h1><ol><li><a href="c1.xhtml">${T}</a></li></ol></nav>`)), { level: 6 }],
+    'OEBPS/s.css': [enc('body{font-family:serif;line-height:1.9;direction:rtl}h1{text-align:center;margin:1em 0}h2{font-size:1.15em;color:#7a4a12;margin-top:1.4em}hr{border:0;border-top:1px solid #c9a24a;margin:1.4em 0}ul,ol{padding-right:1.2em}'), { level: 6 }],
+    'OEBPS/c1.xhtml': [enc(page(`<h1>${T}</h1>${gcXhtml(items)}`)), { level: 6 }]
+  };
+  return fflate.zipSync(files);
+}
+function gcPrint(title, items) {
+  const html = `<!doctype html><html dir="rtl" lang="ckb"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>body{font-family:'Noto Naskh Arabic',Tahoma,serif;margin:32px;line-height:1.95;color:#222}h1{font-size:20px;border-bottom:2px solid #b8892b;padding-bottom:6px}h2{font-size:15px;color:#7a4a12;margin-top:22px}ul,ol{padding-right:20px}</style></head><body><h1>✦ ${escapeHtml(title)}</h1>${gcXhtml(items)}</body></html>`;
+  const f = document.createElement('iframe'); f.style.cssText = 'position:fixed;width:0;height:0;border:0;left:-9999px'; document.body.appendChild(f);
+  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+  setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch {} setTimeout(() => f.remove(), 60000); }, 400);
+}
+/* ---------------- 📷 📎 attachments ---------------- */
+async function gcAttach(file) {
+  if (!file) return;
+  try {
+    if (/^image\//.test(file.type)) {
+      const bmp = await createImageBitmap(file), sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+      cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      const b64 = cv.toDataURL('image/jpeg', 0.85).split(',')[1]; cv.width = cv.height = 0;
+      gc.att.push({ mime: 'image/jpeg', b64, label: '📷 وێنە' });
+    } else {
+      if (file.size > 15 * 1048576) { showToast('📎 فایلەکە گەورەیە (لانی زۆر ١٥ MB)', 'error'); return; }
+      const mime = file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'application/pdf' : 'text/plain';
+      gc.att.push({ mime, b64: await blobToB64(file), label: (mime === 'application/pdf' ? '📄 ' : '📝 ') + file.name.slice(0, 28) });
+    }
+    gcPaintAtt();
+  } catch (e) { showToast('📎 ' + (e.message || e), 'error'); }
+}
+/* ---------------- 🎙️ dictate one message ---------------- */
+async function gcDictate() {
+  if (gcU.rec) { gcU.rec.stop(); return; }
+  const chunks = [];
+  try { await micOpen((f) => { chunks.push(f); }); } catch (e) { if (typeof nrMicWhy === 'function') nrMicWhy(e); return; }
+  gcU.rec = { stop: async () => {
+    micClose(); clearTimeout(gcU.recCut); gcU.rec = null; gcPaintTools(); if (chunks.length < 8) return;
+    const ta = $('gc-in'); ta.placeholder = '🎙️ دەنووسرێتەوە...';
+    try { const said = (await aiCall({ kind: 'fast', fresh: true, system: AI_NEUTRAL_RULES, parts: [{ inline_data: { mime_type: 'audio/wav', data: pcmWavB64(chunks) } }, { text: 'Write down exactly what is said, in its own language (Kurdish in the Kurdish-Arabic script with proper letters). Output only the words.' }] })).trim(); ta.value = (ta.value ? ta.value.replace(/\s*$/, ' ') : '') + said; gcGrow(ta); ta.focus(); }
+    catch (e) { showToast(aiFriendlyError(e), 'error'); }
+    ta.placeholder = 'شتێک بنووسە...';
+  } };
+  gcU.recCut = setTimeout(() => gcU.rec && gcU.rec.stop(), 60000); gcPaintTools();
+}
+/* ---------------- 🎧 hands-free conversation (same echo protection as the book club) ---------------- */
+async function gcVoiceStart() {
+  if (gcU.v) return gcVoiceStop();
+  gcU.v = { st: 'start', noise0: 0.008 }; gcRender(); $('gc-voice').classList.remove('hidden'); gcVoiceUi('🎧 ئامادە دەبێت...');
+  try { await vtOpen(gcVoiceHeard, { quiet: 1100, minLen: 500, owner: 'modal-gc', onGone: gcVoiceStop }); }
+  catch (e) { if (typeof nrMicWhy === 'function') nrMicWhy(e); gcVoiceStop(); return; }
+  vtl.hold = true; setTimeout(() => { if (gcU.v) gcU.v.noise0 = Math.max(0.004, Math.min(0.03, mic.noise || 0.008)); }, 500);
+  gcU.v.meter = setInterval(() => { const r = document.querySelector('#gc-voice .ring'); if (r) r.style.setProperty('--lv', gcU.v && gcU.v.st === 'listen' ? Math.min(1, vtl.lv * 14).toFixed(2) : 0); }, 110);
+  await sleep(550); gcVoiceListen();
+}
+function gcVoiceUi(t, sub) { const s = $('gc-vstate'); if (s) s.textContent = t; const l = $('gc-vlast'); if (l && sub != null) l.textContent = sub; const v = $('gc-voice'); if (v && gcU.v) v.dataset.st = gcU.v.st; }
+function gcVoiceListen() { if (!gcU.v) return; Object.assign(vtl, { spkT: 0, quietT: 0, utt: [], pre: [] }); mic.noise = gcU.v.noise0; gcU.v.st = 'listen'; vtl.hold = false; gcVoiceUi('🎤 گوێ دەگرم... قسە بکە'); }
+async function gcVoiceHeard(chunks) {
+  const v = gcU.v; if (!v || v.st !== 'listen') return;
+  vtl.hold = true; v.st = 'think'; gcVoiceUi('💭 بیر دەکاتەوە...');
+  let c = gc.conv; if (!c || c.del) c = gc.conv = gcNewConv(state.activeBook ? state.activeBook.id : '', state.activeBook ? state.activeBook.title : '');
+  const mode = ['chat', 'page', 'web'].includes(gc.mode) ? gc.mode : 'chat';
+  const um = { id: uid('m'), r: 'u', t: '🎤', at: Date.now(), mode, att: '🎤' }; c.msgs.push(um);
+  const am = await gcAnswer(c, c.msgs.length - 1, { audio: pcmWavB64(chunks) });
+  if (gcU.v !== v) return;
+  if (!am || am.st) { gcVoiceUi('⚠️ ' + (am ? am.t : 'هەڵە'), ''); await sleep(1800); if (gcU.v === v) gcVoiceListen(); return; }
+  v.st = 'speak'; gcVoiceUi('🗣️ وەڵام دەداتەوە... (✋ بۆ بڕین)', um.t !== '🎤' ? '«' + um.t.slice(0, 80) + '»' : '');
+  await k21Say(gcStrip(am.t), 'n');
+  if (gcU.v !== v) return;
+  await sleep(window.__GC_TAIL__ != null ? window.__GC_TAIL__ : 500); if (gcU.v === v) gcVoiceListen();
+}
+function gcVoiceHand() { if (!gcU.v || gcU.v.st !== 'speak') return; vx.tok++; try { stopAllSpeech(); } catch {} }
+function gcVoiceStop() { const v = gcU.v; gcU.v = null; if (v) clearInterval(v.meter); vx.tok++; try { stopAllSpeech(); } catch {} vtClose(); const el = $('gc-voice'); if (el) el.classList.add('hidden'); if (gcIsOpen()) gcRender(); }
+/* ---------------- actions ---------------- */
+async function gcAct(a, el) {
+  const [k, ...r] = a.split(':'), v = r.join(':'), c = gc.conv;
+  if (k === 'theme') { settings.gcTheme = v; saveSettings(); return gcRender(); }
+  if (k === 'mode') { gc.mode = v; gcU.scope = 'pages'; return gcRender(); }
+  if (k === 'voice') return gcVoiceStart();
+  if (k === 'vhand') return gcVoiceHand();
+  if (k === 'vstop') return gcVoiceStop();
+  if (k === 'drawer') { gcU.drawer = !gcU.drawer; gcU.mem = false; return gcRender(); }
+  if (k === 'mem') { gcU.mem = !gcU.mem; gcU.drawer = false; return gcRender(); }
+  if (k === 'new') { gc.conv = gcNewConv(state.activeBook ? state.activeBook.id : '', state.activeBook ? state.activeBook.title : ''); gcU.drawer = false; gcRender(); setTimeout(() => $('gc-in').focus(), 50); return; }
+  if (k === 'open') { if (el && el.closest('[data-gc^="del:"]')) return; gc.conv = await gcGet(v); gcU.drawer = false; return gcRender(); }
+  if (k === 'del') {
+    const cc = await gcGet(v); if (!cc) return;
+    if (!(await confirmDialog({ title: '🗑️ سڕینەوەی گفتوگۆ', message: `«${cc.t || 'گفتوگۆ'}» لەسەر هەموو ئامێرەکانت دەسڕێتەوە.`, okText: 'سڕینەوە', danger: true }))) return;
+    cc.del = 1; cc.msgs = []; await gcPut(cc); if (gc.conv && gc.conv.id === v) gc.conv = gcNewConv(); gcPaintDrawer(); gcPaint(true); return;
+  }
+  if (k === 'idea') { $('gc-in').value = el.textContent; gcGrow($('gc-in')); return gcSend(); }
+  if (k === 'send') return gcSend();
+  if (k === 'unatt') { const f = gc.att.filter((x) => !x.mid); const it = f[+v]; gc.att = gc.att.filter((x) => x !== it); return gcPaintAtt(); }
+  if (k === 'page') { gc.pageCtx = await gcPageText(); if (!gc.pageCtx) showToast('📖 ئەم لاپەڕانە نووسینیان نییە — OCR بکە', 'info'); return gcPaintAtt(); }
+  if (k === 'unpage') { gc.pageCtx = null; return gcPaintAtt(); }
+  if (k === 'scope') { gcU.scope = v; return gcPaintAtt(); }
+  if (k === 'deep') { gc.deep = !gc.deep; showToast(gc.deep ? '🧠 بیرکردنەوەی قووڵ: وەڵامی باشتر بەڵام خاوتر' : '⚡ خێرا', 'info'); return gcPaintTools(); }
+  if (k === 'dict') return gcDictate();
+  if (k === 'say') { const m = c.msgs[+v]; if (!m) return; if (gcU.speaking === v) { gcU.speaking = null; vx.tok++; stopAllSpeech(); return; } gcU.speaking = v; vx.tok++; stopAllSpeech(); await vxSpeak(gcStrip(m.t), 'n'); if (gcU.speaking === v) gcU.speaking = null; return; }
+  if (k === 'copy') { const m = c.msgs[+v]; try { await navigator.clipboard.writeText(gcStrip(m.t)); } catch { fzCopyOld(gcStrip(m.t)); } showToast('کۆپی کرا 📋', 'success'); return; }
+  if (k === 'regen') return gcRegen(+v);
+  if (k === 'star') { const m = c.msgs[+v]; txSaveNow({ s: gcQuestionOf(+v) || c.t || 'Gemini', t: gcStrip(m.t).slice(0, 2900), sl: 'auto', tl: 'ckb', f: 'Gemini' }); showToast('⭐ پاشەکەوت کرا — لە 🌐 ← ⭐ بەشی Gemini', 'success'); return; }
+  if (k === 'gift') return gcSheet(+v);
+  if (k === 'unsheet') { $('gc-sheet').classList.add('hidden'); return; }
+  if (k === 'g') { const [kind, arg] = v.split(':'); return gcGift(kind, arg); }
+  if (k === 'goto') { const [mi, ri] = v.split(':'), ref = (c.msgs[+mi].refs || [])[+ri]; if (!ref) return; closeModal('modal-gc'); try { await k17OpenAt(ref.b, ref.p); } catch { showToast('ئەم کتێبە ئێستا لە کتێبخانەکەتدا نییە', 'error'); } return; }
+  if (k === 'memadd') { const i = $('gc-memin'); gcMemAdd(i.value); i.value = ''; return gcPaintMem(); }
+  if (k === 'memdel') { const it = gcLoadIdx().mem.items; const x = it.find((m) => m.id === v); if (x) x.del = 1; gcMemSet(it); return gcPaintMem(); }
+  if (k === 'jstop') { if (gc.job) { gc.job.st = 'stop'; await sharedPut({ id: 'gcjob', job: gc.job }).catch(() => {}); } return gcPaintJob(); }
+  if (k === 'jgo') { if (gc.job) { gc.job.st = 'run'; gc.job.fails = 0; gcJobRun(); } return gcPaintJob(); }
+  if (k === 'jopen') { return openGemini({ cid: gc.job && gc.job.cid }); }
+}
+function initPart27a() {
+  const themeCss = TX_CSS.split('\n').filter((l) => l.includes('#modal-tx .modal-box')).map((l) => l.replace(/#modal-tx/g, '#modal-gc')).join('\n');
+  p11Add(themeCss + `
+#modal-gc .modal-box{display:flex;flex-direction:column;max-height:94vh}
+#gc-root{position:relative;display:flex;flex-direction:column;gap:8px;min-height:min(78vh,760px);max-height:calc(94vh - 70px)}
+.gc-head{display:flex;align-items:center;gap:6px}.gc-head .gc-hb{width:36px;height:34px;border-radius:12px;background:var(--chip);color:var(--txt);font-size:15px;flex:none}
+.gc-tt{flex:1;min-width:0}.gc-tt b{display:block;font-size:14px;color:var(--rtxt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gc-tt small{display:block;font-size:10.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gc-themes{display:flex;gap:5px;padding:3px 5px;border-radius:999px;background:var(--deep);border:1px solid var(--line)}.gc-themes .tx-dot{width:18px;height:18px}
+#gc-modes{display:flex;gap:5px;overflow-x:auto;scrollbar-width:none;padding-bottom:1px}#gc-modes::-webkit-scrollbar{display:none}
+#gc-modes button{flex:none;padding:6px 12px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12.5px;font-weight:600}#gc-modes button.on{background:var(--acc);color:var(--onacc)}#gc-modes button.web.on{background:#1d4ed8;color:#e0f2fe}#gc-modes button:disabled{opacity:.4}
+#gc-jobbar:empty{display:none}
+.gc-job{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:12px;background:var(--deep);border:1px solid var(--line);font-size:12px;color:var(--txt)}.gc-job span{flex:none;max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gc-job i{flex:1;height:6px;border-radius:9px;background:rgba(0,0,0,.25);overflow:hidden}.gc-job i b{display:block;height:100%;background:var(--acc,#d4af37)}.gc-job button{width:28px;height:26px;border-radius:9px;background:var(--chip,#4c3319)}.gc-job.err{border-color:#ef4444}
+#gc-jobpill{position:fixed;left:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:9700;display:none;min-width:240px;max-width:min(92vw,420px);--deep:#1d130a;--line:#c9a24a;--txt:#f3e2b4;--acc:#d4af37;--chip:#4c3319}#gc-jobpill.show{display:block}#gc-jobpill .gc-job{box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#gc-root>*{flex:none}#gc-root>#gc-thread{flex:1 1 auto;min-height:0}
+#gc-thread{overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:6px 2px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+.gc-m{display:flex;flex-direction:column;max-width:92%}.gc-m.u{align-self:flex-start;align-items:flex-start;max-width:82%}.gc-m.a{align-self:flex-end;align-items:stretch;width:100%}
+.gc-b{padding:9px 13px;border-radius:18px;font-size:15px;line-height:1.85;word-break:break-word;display:grid;gap:6px}
+.gc-m.u .gc-b{background:var(--acc);color:var(--onacc);border-radius:18px 18px 18px 6px}.gc-m.a .gc-b{background:var(--res);color:var(--rtxt);border:1px solid var(--line);border-radius:18px 18px 6px 18px}
+.gc-b.err{border-color:#ef4444!important}.gc-md p{margin:0 0 6px}.gc-md ul,.gc-md ol{margin:2px 0 6px}.gc-md code{background:rgba(0,0,0,.2);padding:0 4px;border-radius:5px}
+.gc-chip{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:2px 9px;border-radius:99px;background:rgba(0,0,0,.16);width:max-content;max-width:100%}.gc-chip button{font-size:11px;opacity:.75}
+.gc-q{font-size:11px;color:var(--mut);padding:2px 6px}.gc-prog{font-size:12px;color:var(--mut)}.gc-note{font-size:10.5px;color:var(--mut)}
+.gc-acts{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}.gc-acts button{padding:3px 10px;border-radius:99px;background:var(--chip);color:var(--txt);font-size:12px}.gc-acts .gift{background:var(--acc);color:var(--onacc);font-weight:700}
+.gc-src{display:flex;flex-wrap:wrap;gap:5px;align-items:center}.gc-src small{font-size:11px;color:var(--mut)}.gc-src a{font-size:11px;padding:2px 9px;border-radius:99px;background:var(--deep);color:#38bdf8;direction:ltr}
+.gc-refs{display:grid;gap:6px}.gc-ref{display:flex;gap:9px;align-items:center;padding:7px 9px;border-radius:12px;background:var(--deep);border:1px solid var(--line)}.gc-ref>i{width:14px;height:40px;border-radius:2px 4px 4px 2px;flex:none}.gc-ref>div{flex:1;min-width:0}.gc-ref b{display:block;font-size:12.5px}.gc-ref q{display:block;font-size:12px;color:var(--mut);line-height:1.7;quotes:'«' '»'}.gc-ref button{flex:none;padding:4px 10px;border-radius:99px;background:var(--acc);color:var(--onacc);font-size:11.5px;font-weight:700}
+.gc-fix{display:grid;gap:7px}.gc-fix small{font-size:10.5px;color:var(--mut)}.gc-fix p{margin:0;padding:7px 10px;border-radius:10px;background:rgba(0,0,0,.12)}.gc-fix del{background:rgba(239,68,68,.28);text-decoration:line-through;border-radius:4px;padding:0 2px}.gc-fix ins{background:rgba(34,197,94,.3);text-decoration:none;border-radius:4px;padding:0 2px}.gc-fix ul{font-size:12.5px;padding-right:18px;list-style:disc}.gc-ok{color:var(--ok)}
+.gc-empty{margin:auto;display:grid;justify-items:center;gap:10px;text-align:center;padding:20px 8px;max-width:520px}.gc-logo{width:64px;height:64px;border-radius:50%;display:grid;place-items:center;font-size:30px;background:var(--chip);color:var(--acc);box-shadow:0 0 0 6px rgba(212,175,55,.12)}.gc-empty p{font-size:13px;color:var(--txt);line-height:1.8}
+.gc-ideas{display:grid;gap:6px;width:100%}.gc-ideas button{padding:9px 12px;border-radius:14px;background:var(--deep);border:1px solid var(--line);color:var(--txt);font-size:13px;text-align:start}
+#gc-attbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#gc-attbar .gc-chip{background:var(--chip);color:var(--txt);font-size:12px;padding:4px 10px}
+.gc-scope{display:flex;gap:3px;padding:2px;border-radius:99px;background:var(--deep)}.gc-scope button{padding:4px 10px;border-radius:99px;font-size:11.5px;color:var(--txt)}.gc-scope button.on{background:var(--acc);color:var(--onacc)}
+.gc-spoil{display:flex;gap:6px;align-items:center;font-size:11.5px;color:var(--txt)}
+.gc-comp{display:flex;align-items:flex-end;gap:6px;padding:5px;border-radius:20px;background:var(--paper);box-shadow:inset 0 0 0 1px var(--line)}
+#gc-in{flex:1;min-width:0;min-height:44px;max-height:180px;resize:none;border:0;outline:none;background:transparent;color:var(--ink);font:500 16px/1.7 var(--ff,inherit);padding:8px 10px;unicode-bidi:plaintext}#gc-in::placeholder{color:var(--mut)}
+.gc-send{width:44px;height:44px;border-radius:50%;background:var(--acc);color:var(--onacc);font-size:18px;flex:none}
+#gc-tools{display:flex;align-items:center;gap:5px}#gc-tools button,.gc-tool{width:38px;height:32px;border-radius:12px;display:grid;place-items:center;font-size:15px;background:var(--chip);color:var(--txt);cursor:pointer}#gc-tools .on{background:var(--acc);color:var(--onacc)}#gc-tools .rec{background:#ef4444;animation:fzPulse 1s infinite}
+.gc-panel{position:absolute;inset:0;z-index:6;border-radius:16px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 20px 50px rgba(0,0,0,.5);padding:12px;display:grid;gap:8px;grid-template-rows:auto auto auto minmax(0,1fr) auto;align-content:start}
+.gc-dh{display:flex;justify-content:space-between;align-items:center;color:var(--acc)}.gc-dh button{width:32px;height:30px;border-radius:10px;background:var(--chip);color:var(--txt)}
+.gc-rows{overflow-y:auto;display:grid;gap:5px;align-content:start;-webkit-overflow-scrolling:touch}.gc-g{font-size:11px;color:var(--mut);padding:4px 2px 0}
+.gc-row{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:12px;background:var(--deep);cursor:pointer;color:var(--txt)}.gc-row.on{box-shadow:inset 0 0 0 1px var(--acc)}.gc-row>div{flex:1;min-width:0}.gc-row b{display:block;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gc-row small{display:block;font-size:10.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.gc-row .sp{width:12px;height:34px;border-radius:2px 4px 4px 2px;flex:none}.gc-row .dot{font-style:normal;flex:none}.gc-row button{width:28px;height:28px;border-radius:9px;background:var(--chip);flex:none;font-size:12px}
+#gc-sheet{position:absolute;inset:-4px;z-index:7;background:rgba(0,0,0,.4);border-radius:16px;display:grid;align-items:end}#gc-sheet.hidden{display:none}
+.gc-sb{max-height:80%;overflow-y:auto}.gc-gifts{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px}.gc-gifts button{display:grid;justify-items:center;gap:1px;padding:10px 6px;border-radius:14px;background:var(--deep);border:1px solid var(--line);color:var(--txt);font-size:12.5px;font-weight:600}.gc-gifts span{font-size:22px}.gc-gifts small{font-size:10px;color:var(--mut);font-weight:400}
+#gc-voice{position:absolute;inset:0;z-index:8;border-radius:16px;background:var(--bg);display:grid;place-content:center;justify-items:center;gap:14px;text-align:center;padding:20px}#gc-voice.hidden{display:none}
+#gc-voice .ring{width:150px;height:150px;border-radius:50%;display:grid;place-items:center;font-size:54px;background:var(--chip);border:2px solid var(--acc);box-shadow:0 0 0 calc(var(--lv,0)*34px) rgba(212,175,55,.22),0 0 0 calc(var(--lv,0)*64px) rgba(212,175,55,.1);transition:box-shadow .1s}
+#gc-voice[data-st=think] .ring{animation:bcThink 1.2s ease-in-out infinite}#gc-voice[data-st=speak] .ring{animation:fzRing 1.4s ease-in-out infinite}
+#gc-vstate{font-size:16px;color:var(--rtxt)}#gc-vlast{font-size:12.5px;color:var(--mut);max-width:440px;line-height:1.7}#gc-voice .vb{display:flex;gap:10px}#gc-voice .vb button{padding:10px 20px;border-radius:99px;background:var(--chip);color:var(--txt);font-weight:700}#gc-voice .vb .stop{background:#ef4444;color:#fff}
+#modal-confirm{z-index:96}
+#gc-root .hidden,.gc-panel.hidden,#gc-attbar.hidden{display:none!important}
+@media (max-width:520px){.gc-b{font-size:14.5px}.gc-themes{display:none}}
+`, p11Modal('modal-gc', '✦ Gemini', `<div id="gc-root" class="tx gc">
+  <div class="gc-head"><button class="gc-hb" data-gc="drawer" title="گفتوگۆکانم">☰</button><button class="gc-hb" data-gc="new" title="گفتوگۆی نوێ">＋</button><button class="gc-hb" data-gc="mem" title="بیرەوەری">🧠</button><div class="gc-tt"><b id="gc-title"></b><small id="gc-sub"></small></div><div class="gc-themes"></div></div>
+  <div id="gc-modes"></div><div id="gc-jobbar"></div>
+  <div id="gc-thread"></div>
+  <div id="gc-attbar" class="hidden"></div>
+  <div class="gc-comp"><textarea id="gc-in" rows="1" placeholder="شتێک بنووسە..." maxlength="20000"></textarea><button class="gc-send" data-gc="send" aria-label="ناردن">➤</button></div>
+  <div id="gc-tools"></div>
+  <div id="gc-drawer" class="gc-panel hidden"></div><div id="gc-mem" class="gc-panel hidden"></div><div id="gc-sheet" class="hidden"></div>
+  <div id="gc-voice" class="hidden"><div class="ring">🎙️</div><b id="gc-vstate"></b><small id="gc-vlast"></small><div class="vb"><button data-gc="vhand">✋ بڕین</button><button class="stop" data-gc="vstop">⏹ کۆتایی</button></div></div>
+</div>`, true));
+  const m = $('modal-gc');
+  m.addEventListener('click', (e) => { const b = e.target.closest('[data-gc]'); if (b && m.contains(b)) { e.preventDefault(); gcAct(b.dataset.gc, e.target); return; } if (e.target.id === 'gc-sheet') $('gc-sheet').classList.add('hidden'); });
+  m.addEventListener('input', (e) => { if (e.target.id === 'gc-in') gcGrow(e.target); if (e.target.id === 'gc-q') { gcU.q = e.target.value; const p = e.target.selectionStart; gcPaintDrawer(); const i = $('gc-q'); i.focus(); try { i.setSelectionRange(p, p); } catch {} } });
+  m.addEventListener('keydown', (e) => { if (e.target.id === 'gc-in' && e.key === 'Enter' && !e.shiftKey && !e.isComposing && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); gcSend(); } if (e.target.id === 'gc-memin' && e.key === 'Enter') { e.preventDefault(); gcAct('memadd'); } });
+  m.addEventListener('change', (e) => { if (e.target.id === 'gc-img' || e.target.id === 'gc-file') { gcAttach(e.target.files[0]); e.target.value = ''; } if (e.target.matches('[data-gc-spoil]')) { settings.gcSpoil = e.target.checked; saveSettings(); } });
+  MODAL_ON_CLOSE['modal-gc'] = () => { if (gcU.v) gcVoiceStop(); if (gcU.rec) try { gcU.rec.stop(); } catch {} gcU.drawer = gcU.mem = false; setTimeout(gcPaintJob, 50); };
+  // entry points: top bar, smart panel, search, text selection
+  const bar = $('btn-tx') || $('btn-open-stats');
+  if (bar) bar.insertAdjacentHTML('beforebegin', '<button id="btn-gc" class="rb" title="Gemini">✦ <span class="hidden sm:inline">Gemini</span></button>');
+  if (typeof HD_KEEP !== 'undefined' && !HD_KEEP.includes('btn-gc')) HD_KEEP.push('btn-gc');
+  const bt = $('btn-gc'); if (bt) bt.addEventListener('click', () => openGemini());
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-gc" class="smart-tile"><span>✦</span>Gemini — چات</button>');
+  const st = $('smart-gc'); if (st) st.addEventListener('click', () => openGemini());
+  FX.push({ id: 'gc', ic: '✦', t: 'Gemini — چات لەگەڵ کتێبخانەکەت، وێب، ڕاستکردنەوەی کوردی، دەنگ', cat: 'understand', run: '#smart-gc', book: 0, kw: 'gemini chat ai ask assistant چات پرسیار زیرەک وەڵام کتێبخانە' });
+  const tx = $('sel-act-tx');
+  if (tx) {
+    tx.insertAdjacentHTML('afterend', '<button id="sel-act-gc" class="rb !min-h-0 !py-1.5" title="پرسیار لە Gemini">✦</button>');
+    $('sel-act-gc').addEventListener('click', () => { const t = (typeof selCache !== 'undefined' && selCache && selCache.text) || ''; hideSelectionBar(); openGemini({ mode: 'page', text: t ? `«${t.trim().slice(0, 1500)}»\n` : '' }); });
+  }
+  // 🔎 global search: shares the OCR-aware index (books scanned later become searchable) + ✦ ask Gemini
+  if (typeof gsBuildIndexFor === 'function') {
+    gsBuildIndexFor = async function (entry, onProg) { const r = await gcIndexBook(entry, onProg); const rec = { id: 'idx_' + entry.book.id, pages: r.pages, at: Date.now(), sig: r.sig }; try { await kuDbPut(rec); } catch {} return rec; };
+    gsSaveIndex = async function () {
+      const book = state.activeBook; if (!book || !state.indexDone) return;
+      const pages = []; for (let p = 1; p <= book.totalPages; p++) { const d = state.textIndex.get(p); pages.push(d ? d.raw : ''); }
+      if (!pages.some((x) => x && x.trim())) return;
+      try { await kuDbPut({ id: 'idx_' + book.id, pages, at: Date.now(), sig: await gcSig({ book, state: state.bookState }) }); } catch {}
+    };
+    gsLoad = async function () {
+      gs.entries = await storage.getAllBooksWithStates(); let stale = 0;
+      for (const e of gs.entries) {
+        if (!gs.idx.has(e.book.id)) { const r = await kuDbGet('idx_' + e.book.id).catch(() => null); if (r) gs.idx.set(e.book.id, r); }
+        const r = gs.idx.get(e.book.id);
+        if (r && r.sig !== (await gcSig(e))) { gs.idx.delete(e.book.id); stale++; }   // OCR'd (or re-laid-out) since it was indexed
+      }
+      const missing = gs.entries.filter((e) => !gs.idx.has(e.book.id)).length, n = gs.entries.length;
+      $('gs-status').innerHTML = missing ? `${toKuDigits(n - missing)} لە ${toKuDigits(n)} کتێب ئامادەن بۆ گەڕان.${stale ? ` (${toKuDigits(stale)} دوای OCR نوێ دەکرێنەوە)` : ''} <button class="chip !py-0.5 !text-[11px]" id="gs-index">⚡ ئامادەکردنی ${toKuDigits(missing)} کتێبی تر</button>` : `✅ هەموو ${toKuDigits(n)} کتێب ئامادەن بۆ گەڕان`;
+    };
+    const inp = $('gs-input');
+    if (inp) {
+      inp.insertAdjacentHTML('afterend', '<button id="gs-ask-gc" class="rb shrink-0 !py-2" style="display:none">✦ لە Gemini بپرسە: «<span></span>» — وەڵام لەگەڵ ناوی کتێب و لاپەڕە</button>');
+      const ask = $('gs-ask-gc');
+      inp.addEventListener('input', () => { const v = inp.value.trim(); ask.style.display = v.length > 2 ? '' : 'none'; ask.querySelector('span').textContent = v.slice(0, 40); });
+      ask.addEventListener('click', () => { const q = inp.value.trim(); closeModal('modal-gsearch'); openGemini({ mode: 'books' }).then(() => { if (q) gcSend(q); }); });
+    }
+  }
+  // account sync rides on the saved-translations connection; first time on an account: send everything up
+  if (typeof txSyncStart === 'function') { const pS = txSyncStart; txSyncStart = function () { const r = pS.apply(this, arguments); try { const x = gcLoadIdx(); if (x.uid !== fzU()) { Object.keys(x.convs).forEach((id) => gc.pend.add(id)); if ((x.mem.items || []).length) gc.pend.add('_mem'); x.uid = fzU(); gcSaveIdx(); } gcPushSoon(2500); } catch (e) { console.warn('gc sync', e); } return r; }; }
+  window.addEventListener('online', () => { gcQueueKick(); gcPushSoon(800); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { gcQueueKick(); } });
+  // a whole-book job that was running before a reload carries on
+  setTimeout(async () => { try { const r = await sharedGet('gcjob'); if (r && r.job && !gc.job) { gc.job = Object.assign(r.job, { running: false }); gcPaintJob(); if (gc.job.st === 'run') gcJobRun(); } } catch {} gcQueueKick(); }, window.__GC_BOOT__ != null ? window.__GC_BOOT__ : 9000);
+  document.addEventListener('click', (e) => { const b = e.target.closest('#gc-jobpill [data-gc]'); if (b) { e.preventDefault(); gcAct(b.dataset.gc); } });
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
