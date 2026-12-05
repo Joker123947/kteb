@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-05 03:51';
+    window.__APP_BUILD__ = '2026-12-05 14:18';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8640,6 +8640,7 @@ function initFeatures() {
   try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
   try { initPart25a(); } catch (e) { console.error('initPart25a', e); }
   try { initPart28a(); } catch (e) { console.error('initPart28a', e); }
+  try { initPart28b(); } catch (e) { console.error('initPart28b', e); }
   try { initPart27a(); } catch (e) { console.error('initPart27a', e); }
   try { initPart26a(); } catch (e) { console.error('initPart26a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
@@ -30734,6 +30735,7 @@ function initPart26a() {
    • 📴 offline queue: questions wait and go when the internet is back
    ===================================================================== */
 const GC_IDX = 'kurdish_gc_idx_v1', GC_DAY = 'kurdish_gc_day_v1', GC_MAX_CHARS = 650000;
+const GC_EXTRA = {};   // other private things that ride on the same account sync: id → { doc, k, get(), put(remote) }
 const gc = { idx: null, conv: null, cid: '', mode: 'chat', busy: 0, pend: new Set(), live: false, pushT: 0, att: [], pageCtx: null, deep: false, job: null, ix: { busy: false, done: 0, total: 0 }, tok: 0, rendered: '' };
 /* ---------------- storage ---------------- */
 function gcLoadIdx() {
@@ -30776,12 +30778,13 @@ async function gcPush() {
   try {
     const ids = [...gc.pend].slice(0, 20), b = fz.L.writeBatch(fz.db), ver = {};
     for (const id of ids) {
+      if (GC_EXTRA[id]) { const x = GC_EXTRA[id]; const d = x.get(); ver[id] = d.u; b.set(fzD('users', fzU(), 'saved', x.doc), d); continue; }
       if (id === '_mem') { const m = gcLoadIdx().mem; ver[id] = m.u; b.set(fzD('users', fzU(), 'saved', 'gc__mem'), { k: 'gcmem', items: m.items || [], u: m.u || Date.now() }); continue; }
       const c = await gcGet(id); if (!c) { gc.pend.delete(id); continue; }
       ver[id] = c.u; b.set(fzD('users', fzU(), 'saved', 'gc_' + id), gcCloudDoc(c));
     }
     await b.commit();
-    for (const id of ids) { const cur = id === '_mem' ? gcLoadIdx().mem.u : (gcLoadIdx().convs[id] || {}).u; if (cur === ver[id]) gc.pend.delete(id); }
+    for (const id of ids) { const cur = GC_EXTRA[id] ? GC_EXTRA[id].get().u : id === '_mem' ? gcLoadIdx().mem.u : (gcLoadIdx().convs[id] || {}).u; if (cur === ver[id]) gc.pend.delete(id); }
     gcSaveIdx(); gc.syncErr = '';
     if (gc.pend.size) gcPushSoon(400);
   } catch (e) { gc.syncErr = String((e && (e.code || e.message)) || e); console.warn('gc push', gc.syncErr); gcPushSoon(30000); }
@@ -30789,6 +30792,7 @@ async function gcPush() {
 }
 function gcCloud(docId, r) {
   if (r.k === 'gcmem') { const x = gcLoadIdx(); if ((r.u || 0) > (x.mem.u || 0)) { x.mem = { items: r.items || [], u: r.u }; gc.pend.delete('_mem'); gcSaveIdx(); if (typeof gcRefresh === 'function') gcRefresh('mem'); } return; }
+  for (const id in GC_EXTRA) if (GC_EXTRA[id].k === r.k) { try { GC_EXTRA[id].put(r); gc.pend.delete(id); gcSaveIdx(); } catch (e) { console.warn('gc extra', e); } return; }
   if (r.k !== 'gc' || !r.id) return;
   const cur = gcLoadIdx().convs[r.id];
   if (cur && (cur.u || 0) >= (r.u || 0)) return;
@@ -31447,7 +31451,7 @@ function initPart27a() {
     }
   }
   // account sync rides on the saved-translations connection; first time on an account: send everything up
-  if (typeof txSyncStart === 'function') { const pS = txSyncStart; txSyncStart = function () { const r = pS.apply(this, arguments); try { const x = gcLoadIdx(); if (x.uid !== fzU()) { Object.keys(x.convs).forEach((id) => gc.pend.add(id)); if ((x.mem.items || []).length) gc.pend.add('_mem'); x.uid = fzU(); gcSaveIdx(); } gcPushSoon(2500); } catch (e) { console.warn('gc sync', e); } return r; }; }
+  if (typeof txSyncStart === 'function') { const pS = txSyncStart; txSyncStart = function () { const r = pS.apply(this, arguments); try { const x = gcLoadIdx(); if (x.uid !== fzU()) { Object.keys(x.convs).forEach((id) => gc.pend.add(id)); if ((x.mem.items || []).length) gc.pend.add('_mem'); Object.keys(GC_EXTRA).forEach((id) => gc.pend.add(id)); x.uid = fzU(); gcSaveIdx(); } gcPushSoon(2500); } catch (e) { console.warn('gc sync', e); } return r; }; }
   window.addEventListener('online', () => { gcQueueKick(); gcPushSoon(800); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { gcQueueKick(); } });
   // a whole-book job that was running before a reload carries on
@@ -31719,7 +31723,7 @@ function initPart28a() {
   <div class="hd-cols"><div id="hd-list"></div><div id="hd-card"></div></div></div>
 </div>`, true));
   const m = $('modal-hd');
-  m.addEventListener('input', (e) => { if (e.target.id === 'hd-q') { gHd.q = e.target.value; clearTimeout(gHd.t); gHd.t = setTimeout(hdSearch, 120); } if (e.target.id === 'hd-sent' && gHd.cur) { gHd.cur.ai = null; clearTimeout(gHd.t); gHd.t = setTimeout(hdPaintCard, 250); } });
+  m.addEventListener('input', (e) => { if (e.target.id === 'hd-q') { gHd.q = e.target.value; clearTimeout(gHd.t); gHd.t = setTimeout(hdSearch, 120); } if (e.target.id === 'hd-sent' && gHd.cur) { gHd.cur.ai = null; clearTimeout(gHd.t2); gHd.t2 = setTimeout(hdPaintCard, 250); } });
   m.addEventListener('change', (e) => { if (e.target.id === 'hd-file') { hdImport(e.target.files[0]); e.target.value = ''; } });
   m.addEventListener('click', (e) => { const li = e.target.closest('[data-hd-w]'); if (li) { hdPick(li.dataset.hdW); return; } const b = e.target.closest('[data-hd]'); if (b) hdAct(b.dataset.hd); });
   // the word panel: a 📕 card under the meaning
@@ -31737,6 +31741,466 @@ function initPart28a() {
   FX.push({ id: 'hd', ic: '📕', t: 'فەرهەنگی کوردی ⇄ ئینگلیزی (هەردی) — بێ ئینتەرنێت، مانای گونجاو بە پێی ڕستە', cat: 'understand', run: '#smart-hd', book: 0, kw: 'dictionary hardi word meaning فەرهەنگ وشە مانا هەردی واتا' });
   // warm up quietly once the app is idle, so the first tapped word is instant
   setTimeout(() => { if (!document.hidden) hdEnsure().catch(() => {}); }, window.__HD_WARM__ != null ? window.__HD_WARM__ : 25000);
+}
+
+/* =====================================================================
+   PART 28b — 📕 DICTIONARY, SUPERCHARGED
+   1 🧠 learns: every meaning Gemini finds for a sentence and every meaning
+     you pick is kept (with the sentence's key words) → next time, even
+     offline, the right sense comes first
+   2 🗂️ one card: Hardi · Roj · your book dictionary · your own · learned ·
+     Gemini merged, no repeats, the best supported first, icons show who says it
+   3 📖 examples from YOUR books (book + page, go there)
+   4 🔗 phrases: give up / look after / in spite of… found from the sentence
+   5 🌱 Kurdish verbs: دەخوێنمەوە → خوێندنەوە, نەیانکرد → کردن
+   6 🃏 every looked-up word becomes a card WITH its sentence; spaced review
+   7 👆 quick card on the selection bar: the meaning at a glance
+   8 ✏️ add your own meaning / hide a wrong one — synced to your account
+   9 🔊 English pronunciation in Kurdish letters, offline
+   ===================================================================== */
+const HDU_KEY = 'kurdish_hd_user_v1';
+const hdu = { d: null };
+function hduLoad() {
+  if (!hdu.d) { try { hdu.d = JSON.parse(localStorage.getItem(HDU_KEY) || 'null'); } catch {} hdu.d = hdu.d || {}; ['learn', 'edits', 'hide', 'cards', 'pron'].forEach((k) => { hdu.d[k] = hdu.d[k] || {}; }); hdu.d.u = hdu.d.u || 0; }
+  return hdu.d;
+}
+function hduTrim(d) {
+  const cap = (o, n, f) => { const ks = Object.keys(o); if (ks.length <= n) return; ks.sort((a, b) => f(o[a]) - f(o[b])).slice(0, ks.length - n).forEach((k) => delete o[k]); };
+  cap(d.learn, 2500, (v) => Math.max(...v.map((x) => x.at || 0))); cap(d.cards, 3000, (v) => v.last || v.at || 0); cap(d.pron, 3000, (v) => v.at || 0);
+}
+let hduT = 0;
+function hduSave() {
+  const d = hduLoad(); d.u = Date.now();
+  clearTimeout(hduT);
+  hduT = setTimeout(() => { hduTrim(d); try { localStorage.setItem(HDU_KEY, JSON.stringify(d)); } catch (e) { console.warn('hdu', e); } try { gc.pend.add('_hdu'); gcSaveIdx(); gcPushSoon(); } catch {} }, 600);
+}
+GC_EXTRA._hdu = {
+  doc: 'gc__hdu', k: 'hdu',
+  get() { const d = hduLoad(); const out = { k: 'hdu', u: d.u || Date.now() }; ['learn', 'edits', 'hide', 'cards', 'pron'].forEach((k) => { out[k] = d[k]; }); let s = JSON.stringify(out); while (s.length > 900000 && Object.keys(out.learn).length > 50) { Object.keys(out.learn).slice(0, 200).forEach((k) => delete out.learn[k]); s = JSON.stringify(out); } return out; },
+  put(r) {
+    const d = hduLoad();
+    const newer = (a, b) => ((a && (a.last || a.at || a.u)) || 0) >= ((b && (b.last || b.at || b.u)) || 0);
+    ['cards', 'pron'].forEach((k) => { for (const w in r[k] || {}) if (!d[k][w] || newer(r[k][w], d[k][w])) d[k][w] = r[k][w]; });
+    ['edits', 'hide'].forEach((k) => { for (const w in r[k] || {}) d[k][w] = [...new Set([...(r[k][w] || []), ...(d[k][w] || [])])]; });
+    for (const w in r.learn || {}) { const m = new Map((d.learn[w] || []).map((x) => [x.m, x])); (r.learn[w] || []).forEach((x) => { const c = m.get(x.m); if (!c || (x.n || 0) > (c.n || 0) || (x.at || 0) > (c.at || 0)) m.set(x.m, x); }); d.learn[w] = [...m.values()].slice(-6); }
+    d.u = Math.max(d.u || 0, r.u || 0); try { localStorage.setItem(HDU_KEY, JSON.stringify(d)); } catch {}
+    if (typeof hdRefreshOpen === 'function') hdRefreshOpen();
+  }
+};
+function hdKey(w) { w = String(w || '').trim(); return /[a-z]/i.test(w) ? w.toLowerCase().replace(/[^a-z' -]/g, '').replace(/\s+/g, ' ') : hdNorm(w); }
+const HD_STOP = new Set('the a an of to in on at and or is are was were be been it this that with for as by from i you he she we they my your his her their our me him them not no do did does have has had will would can could just so but if then than very'.split(' ').concat('و لە بە بۆ کە ئەم ئەو ئەوە ئەمە هەر یان یا تا دا ی من تۆ ئێمە ئەوان لەگەڵ هەموو زۆر'.split(' ')));
+function hdCtxWords(sent, word) { const k = hdKey(word); return [...new Set(String(sent || '').toLowerCase().split(/[^\p{L}']+/u).map((x) => (/[a-z]/.test(x) ? x : hdNorm(x))).filter((x) => x.length > 2 && !HD_STOP.has(x) && x !== k))].slice(0, 14); }
+/* ---------- 1 🧠 learning ---------- */
+function hdLearn(word, m, sent, src) {
+  m = String(m || '').trim(); if (!m || m.length > 80) return;
+  const d = hduLoad(), k = hdKey(word); if (!k) return;
+  const L = (d.learn[k] = d.learn[k] || []); let e = L.find((x) => hdKey(x.m) === hdKey(m));
+  const ctx = hdCtxWords(sent, word);
+  if (e) { e.n = (e.n || 1) + 1; e.at = Date.now(); if (src === 'me') e.src = 'me'; e.ctx = [...new Set([...(e.ctx || []), ...ctx])].slice(-30); }
+  else { L.push({ m, src, n: 1, at: Date.now(), ctx }); if (L.length > 6) L.splice(0, L.length - 6); }
+  hduSave();
+}
+function hdLearnBest(word, sent) {
+  const L = hduLoad().learn[hdKey(word)]; if (!L || !L.length) return null;
+  const S = new Set(hdCtxWords(sent, word));
+  let best = null, bs = -1;
+  L.forEach((x) => { const ov = (x.ctx || []).filter((w) => S.has(w)).length; const sc = ov * 3 + (x.src === 'me' ? 1.5 : 0) + Math.log2(1 + (x.n || 1)); if (sc > bs) { bs = sc; best = Object.assign({ ov }, x); } });
+  return best;
+}
+/* ---------- 5 🌱 Kurdish verbs + English irregulars ---------- */
+const HD_KU_PRES = { 'خوێن': 'خوێندن', 'کە': 'کردن', 'ک': 'کردن', 'چ': 'چوون', 'بین': 'بینین', 'گر': 'گرتن', 'ڕۆ': 'ڕۆیشتن', 'دە': 'دان', 'هێن': 'هێنان', 'نووس': 'نووسین', 'زان': 'زانین', 'کوژ': 'کوشتن', 'خۆ': 'خواردن', 'خو': 'خواردن', 'گەڕ': 'گەڕان', 'ترس': 'ترسان', 'نێر': 'ناردن', 'بەست': 'بەستن', 'بڕ': 'بڕین', 'کڕ': 'کڕین', 'فرۆش': 'فرۆشتن', 'ب': 'بوون', 'بێ': 'بوون', 'ێ': 'هاتن', 'یە': 'هاتن', 'وێ': 'ویستن', 'کەو': 'کەوتن', 'خەو': 'خەوتن', 'نیش': 'نیشتن', 'ژی': 'ژیان', 'مر': 'مردن', 'پرس': 'پرسین', 'ڵێ': 'وتن', 'ڵ': 'وتن', 'گەیەن': 'گەیاندن', 'سووت': 'سووتان', 'کێش': 'کێشان', 'دۆز': 'دۆزینەوە', 'ناس': 'ناسین', 'گر ': 'گرتن', 'شکێ': 'شکاندن', 'شک': 'شکان', 'ڕێژ': 'ڕشتن', 'هەڵگر': 'هەڵگرتن', 'تێگە': 'تێگەیشتن', 'گە': 'گەیشتن', 'دۆڕێ': 'دۆڕاندن', 'بیستر': 'بیستن', 'بیس': 'بیستن', 'گۆڕ': 'گۆڕین', 'هێڵ': 'هێشتن', 'خەم': 'خەماندن', 'پێکەن': 'پێکەنین', 'گری': 'گریان', 'ڕاک': 'ڕاکردن', 'فڕ': 'فڕین', 'دان': 'دانان', 'هەڵس': 'هەڵسان', 'ژمێر': 'ژماردن', 'کەن': 'کەندن', 'کوت': 'کوتان', 'شۆ': 'شۆردن', 'پێو': 'پێوان', 'دڕ': 'دڕین', 'چن': 'چنین', 'ڕوێ': 'ڕوان' };
+const HD_KU_PRE = ['', 'نەیان', 'نەمان', 'نەتان', 'دەیان', 'دەمان', 'دەتان', 'ئەیان', 'نەی', 'نەم', 'نەت', 'دەی', 'دەم', 'دەت', 'ئەی', 'ئەم', 'بیان', 'بی', 'بم', 'دە', 'ئە', 'نا', 'نە', 'مە', 'ب'];
+const HD_KU_END = ['یانەوە', 'مانەوە', 'تانەوە', 'ینەوە', 'ێتەوە', 'اتەوە', 'یتەوە', 'مەوە', 'نەوە', 'ەوە', 'یان', 'مان', 'تان', 'ین', 'یت', 'ێت', 'ات', 'ن', 'م', 'ێ', 'ە', 'ی', 'ت', 'ا', ''];
+function hdKuVerbCands(w0) {
+  const w = hdNorm(w0); if (!w || w.length < 3 || /\s/.test(w)) return [];
+  const out = [];
+  for (const p of HD_KU_PRE) {
+    if (p && !w.startsWith(p)) continue; const r = w.slice(p.length); if (r.length < 1) continue;
+    for (const e of HD_KU_END) {
+      if (e && !r.endsWith(e)) continue; const st = e ? r.slice(0, -e.length) : r; if (st.length < 1) continue;
+      const back = /ەوە$/.test(e) ? 'ەوە' : '';
+      const base = [HD_KU_PRES[st], st + 'ن', st + 'ین', st + 'ان', st + 'تن', st + 'دن', st.length > 2 ? st : ''].filter(Boolean);
+      base.forEach((b) => { if (back) out.push(b + back); out.push(b); });
+    }
+  }
+  return [...new Set(out)].filter((x) => x !== w);
+}
+const HD_EN_IRR = 'went:go gone:go gave:give given:give took:take taken:take got:get gotten:get came:come made:make ran:run saw:see seen:see knew:know known:know thought:think brought:bring bought:buy caught:catch taught:teach found:find told:tell said:say felt:feel kept:keep left:leave lost:lose met:meet paid:pay sent:send spent:spend stood:stand understood:understand wrote:write written:write spoke:speak spoken:speak broke:break broken:break chose:choose chosen:choose drove:drive driven:drive ate:eat eaten:eat fell:fall fallen:fall flew:fly flown:fly forgot:forget forgotten:forget grew:grow grown:grow held:hold hid:hide hidden:hide led:lead rose:rise risen:rise sang:sing sung:sing sat:sit slept:sleep stole:steal stolen:steal swam:swim threw:throw thrown:throw woke:wake wore:wear worn:wear won:win began:begin begun:begin became:become built:build drew:draw drawn:draw drank:drink drunk:drink fought:fight heard:hear hung:hang meant:mean sold:sell shot:shoot shook:shake shaken:shake was:be were:be been:be is:be are:be am:be did:do done:do does:do had:have has:have children:child men:man women:woman feet:foot teeth:tooth mice:mouse people:person better:good best:good worse:bad worst:bad lay:lie lain:lie bit:bite bitten:bite blew:blow blown:blow dug:dig fed:feed fled:flee forgave:forgive froze:freeze frozen:freeze lent:lend lit:light rode:ride ridden:ride rang:ring sank:sink sought:seek shone:shine shut:shut slid:slide spun:spin sprang:spring stuck:stick struck:strike swore:swear swept:sweep tore:tear torn:tear wept:weep wound:wind'.split(' ').reduce((o, x) => { const [a, b] = x.split(':'); o[a] = b; return o; }, {});
+/* ---------- 2 🗂️ one merged list of meanings ---------- */
+function hdMKey(m) { return hdKey(String(m || '').replace(/\(.*?\)/g, '')) || hdKey(m); }
+function hdSplitAny(s) { return String(s || '').split(/[،,;؛]/).map((x) => x.trim()).filter((x) => x && x.length < 90); }
+function hdIsEnWord(w) { return /[a-z]/i.test(w) && !/[؀-ۿ]/.test(w); }
+/** every meaning of a word from every dictionary, merged. returns { kind, head, lemma, list:[{m, src:Set, i}], syn[], enRows[] } */
+function hdMerge(word) {
+  const w = String(word || '').trim(); if (!w) return null;
+  const en = hdIsEnWord(w), k = hdKey(w), d = hduLoad(), hide = new Set((d.hide[k] || []).map(hdMKey));
+  const map = new Map(); let order = 0;
+  const add = (m, src) => { m = String(m || '').trim(); if (!m) return; const key = hdMKey(m); if (!key || hide.has(key) || key === k) return; let e = map.get(key); if (!e) { e = { m, src: new Set(), i: order++ }; map.set(key, e); } e.src.add(src); };
+  (d.edits[k] || []).forEach((m) => add(m, 'me'));
+  let head = w, lemma = '', R = null;
+  if (HD.st === 'ready') {
+    R = en ? (hdEn(w) || (HD_EN_IRR[k] ? hdEn(HD_EN_IRR[k]) : null)) : hdKu(w);
+    if (!en && (!R || (R.head !== hdNorm(w) && /^(دە|ئە|نە|نا|مە|ب)|ەوە$/.test(hdNorm(w))))) {
+      // looks like a conjugated verb → its infinitive beats a noun that only shares the letters (دەخوێنمەوە ≠ خوێن)
+      for (const c of hdKuVerbCands(w)) { if (!HD.ku.has(c)) continue; const V = hdKu(c); if (V && /(ن|ەوە)$/.test(V.head)) { R = V; lemma = V.head; break; } }
+      if (!R) for (const c of hdKuVerbCands(w)) { R = hdKu(c); if (R) { lemma = R.head; break; } }
+    }
+    if (R && en) { R.means.forEach((m) => add(m, 'hd')); head = R.head; if (HD_EN_IRR[k] && !hdEn(w)) lemma = HD_EN_IRR[k]; }
+    if (R && !en) { R.en.forEach((x) => add(x.e, 'hd')); head = R.head; }
+  }
+  try {
+    if (en && typeof rojLookup === 'function') { const r = rojLookup(w) || (HD_EN_IRR[k] ? rojLookup(HD_EN_IRR[k]) : ''); hdSplitAny(r).slice(0, 18).forEach((m) => add(m, 'roj')); }
+    if (!en && typeof rojReverse === 'function') { let rv = rojReverse(w); if (!rv.length && lemma) rv = rojReverse(lemma); rv.slice(0, 10).forEach((h) => add(h.en, 'roj')); }
+  } catch {}
+  try { const u = typeof udGetSync === 'function' && udGetSync(w); if (u && u.m) hdSplitAny(u.m).forEach((m) => add(m, 'ud')); } catch {}
+  (d.learn[k] || []).forEach((x) => add(x.m, x.src === 'me' ? 'me' : 'ai'));
+  const list = [...map.values()].sort((a, b) => (b.src.has('me') - a.src.has('me')) || (b.src.size - a.src.size) || a.i - b.i);
+  return { kind: en ? 'en' : 'ku', head, lemma, list, syn: R && !en ? R.syn : [], enRows: R && !en ? R.en : [] };
+}
+/* ---------- 4 🔗 phrases from the sentence ---------- */
+function hdPhrase(word, sent) {
+  if (!sent || HD.st !== 'ready') return null;
+  const en = hdIsEnWord(word), toks = String(sent).split(/[^\p{L}'-]+/u).filter(Boolean), K = (x) => (en ? x.toLowerCase() : hdNorm(x)), T = toks.map(K), wk = K(word.split(/\s+/)[0]);
+  let i = T.indexOf(wk); if (i < 0) i = T.findIndex((t) => t.startsWith(wk) || wk.startsWith(t) && t.length > 2); if (i < 0) return null;
+  const lem = (x) => (en ? [x, HD_EN_IRR[x], ...enStems(x)].filter(Boolean) : [x]);
+  const spans = [[i, 3], [i, 2], [i, 1], [i - 1, 2], [i - 1, 1], [i - 2, 2], [i - 2, 1]];
+  for (const [s, n] of spans) {
+    if (s < 0 || s + n >= T.length + 0 || s + n > T.length - 1 + 1) continue; const seg = T.slice(s, s + n + 1); if (seg.length < 2) continue;
+    for (const f of lem(seg[0])) {
+      const p = [f, ...seg.slice(1)].join(' ');
+      if (en) { const i2 = HD.enIdx.get(p); if (i2 != null) return { p: toks.slice(s, s + n + 1).join(' '), head: HD.en[i2 * 2], means: hdSplit(HD.en[i2 * 2 + 1]) }; try { const r = rojLookup(p); if (r) return { p: toks.slice(s, s + n + 1).join(' '), head: p, means: hdSplitAny(r).slice(0, 8) }; } catch {} }
+      else { const ids = HD.ku.get(p); if (ids) { const R = hdKu(p); if (R) return { p: toks.slice(s, s + n + 1).join(' '), head: p, means: R.en.map((x) => x.e).slice(0, 6) }; } }
+    }
+  }
+  return null;
+}
+/* ---------- 9 🔊 pronunciation in Kurdish letters ---------- */
+function hdPronKu(w) {
+  w = String(w || '').toLowerCase().trim(); if (!/^[a-z' -]+$/.test(w) || w.length > 30) return '';
+  const k = hdKey(w), saved = hduLoad().pron[k]; if (saved && saved.p) return saved.p;
+  return w.split(/[\s-]+/).map((x) => {
+    let s = x.replace(/'/g, '');
+    const v0 = /^[aeiou]/.test(s); s = s.replace(/([^aeiou])e$/, (m, c) => c + '#').replace(/(^|[^aeiou])a([^aeiou])#$/, '$1ēy$2').replace(/(^|[^aeiou])i([^aeiou])#$/, '$1āy$2').replace(/(^|[^aeiou])o([^aeiou])#$/, '$1ō$2').replace(/(^|[^aeiou])u([^aeiou])#$/, '$1yū$2').replace(/#$/, '');
+    s = s.replace(/^([^aeiouy]*[aeiou])([^aeiouy])$/, '$1$2');
+    const R = [[/tion/g, 'شن'], [/sion/g, 'ژن'], [/ture/g, 'چەر'], [/ough/g, 'ۆ'], [/igh/g, 'āy'], [/^kn/, 'ن'], [/^wr/, 'ڕ'], [/^wh/, 'و'], [/sh/g, 'ش'], [/ch/g, 'چ'], [/th/g, 'ز'], [/ph/g, 'ف'], [/ck/g, 'ک'], [/qu/g, 'کو'], [/oo/g, 'ū'], [/ee/g, 'ī'], [/ea/g, 'ī'], [/ai|ay/g, 'ēy'], [/oa/g, 'ō'], [/ou|ow/g, 'āw'], [/oi|oy/g, 'ōy'], [/au|aw/g, 'ō'], [/ew/g, 'yū'], [/ar/g, 'ār'], [/or/g, 'ōr'], [/(er|ir|ur)$/g, 'ەر'], [/c(?=[eiy])/g, 'س'], [/g(?=[ei])/g, 'ج'], [/([aeiouāīūō])s([aeiouāīūō])/g, '$1ز$2'], [/y$/g, 'ī'], [/^y/g, 'ی'], [/x/g, 'کس'], [/(.)\1/g, '$1']];
+    R.forEach(([a, b]) => { s = s.replace(a, b); });
+    const M = { a: 'ە', e: 'ە', i: 'ی', o: 'ۆ', u: 'ە', y: 'ی', ā: 'ا', ī: 'ی', ū: 'وو', ō: 'ۆ', ē: 'ە', b: 'ب', c: 'ک', d: 'د', f: 'ف', g: 'گ', h: 'ه', j: 'ج', k: 'ک', l: 'ل', m: 'م', n: 'ن', p: 'پ', q: 'ک', r: 'ر', s: 'س', t: 'ت', v: 'ڤ', w: 'و', z: 'ز' };
+    s = s.split('').map((c) => (M[c] != null ? M[c] : c)).join('');
+    if (v0) s = 'ئ' + s;
+    return s;
+  }).join(' ');
+}
+/* ---------- 6 🃏 cards with their sentence, spaced review ---------- */
+const HD_IV = [0, 1, 3, 7, 14, 30, 60, 120];
+function hdCardAdd(word, m, sent) {
+  if (settings.hdAuto === false) return; const k = hdKey(word); if (!k || k.length < 2 || k.length > 40 || k.split(' ').length > 3) return;
+  const d = hduLoad(), c = d.cards[k];
+  const meta = state.activeBook ? { bt: state.activeBook.title, bid: state.activeBook.id, p: (selCache && selCache.page) || state.bookState.currentPage } : {};
+  if (c) { if (m) c.m = String(m).slice(0, 140); if (sent && !c.ctx) Object.assign(c, { ctx: String(sent).slice(0, 300) }, meta); c.last = Date.now(); c.n = (c.n || 1) + 1; }
+  else d.cards[k] = Object.assign({ w: word.trim().slice(0, 40), m: String(m || '').slice(0, 140), ctx: String(sent || '').slice(0, 300), box: 0, due: Date.now() + 3600e3, at: Date.now(), last: Date.now(), n: 1 }, meta);
+  if (typeof vocabAdd === 'function' && m) vocabAdd(word, m);
+  hduSave();
+}
+function hdDue() { const now = Date.now(); return Object.entries(hduLoad().cards).filter(([, c]) => !c.del && (c.due || 0) <= now && c.m).sort((a, b) => (a[1].due || 0) - (b[1].due || 0)); }
+/* ---------- the card ---------- */
+const HD_SRC = { me: ['✏️', 'هی خۆت'], ai: ['🧠', 'فێربووە'], hd: ['📕', 'هەردی'], roj: ['📗', 'ڕۆژ'], ud: ['📚', 'فەرهەنگی کتێب'], gm: ['🤖', 'Gemini'] };
+function hdSrcIcons(set) { return [...set].map((s) => `<i title="${(HD_SRC[s] || ['', s])[1]}">${(HD_SRC[s] || ['•'])[0]}</i>`).join(''); }
+/** pick the best meaning for this sentence and order the rest */
+function hdResolve(word, sent, ai) {
+  const M = hdMerge(word); if (!M) return null;
+  const list = M.list.map((x) => ({ m: x.m, src: new Set(x.src), i: x.i }));
+  const byKey = new Map(list.map((x) => [hdKey(x.m), x]));
+  let best = [], how = '', why = '';
+  if (ai && ai.meaning) {
+    const fit = (ai.fit || []).map((i) => ai.cands && ai.cands[i]).filter(Boolean);
+    const picks = fit.length ? fit : [ai.meaning];
+    picks.slice(0, 3).forEach((m) => { let e = byKey.get(hdKey(m)); if (!e) { e = { m, src: new Set(), i: -1 }; list.push(e); byKey.set(hdKey(m), e); } e.src.add('gm'); best.push(e); });
+    if (M.kind === 'ku' && ai.meaning && !best.some((b) => b.m === ai.meaning)) best.unshift({ m: ai.meaning, src: new Set(['gm']), i: -2, ku: 1 });
+    how = '🤖 Gemini بە پێی ڕستەکە'; why = ai.explanation || '';
+  } else {
+    const lb = hdLearnBest(word, sent), g0 = list.length ? hdGuess(word, sent, list.map((x) => x.m)) : { pos: '' };
+    if (lb && (lb.ov > 0 || lb.src === 'me' || !sent || !g0.pos)) { const e = byKey.get(hdKey(lb.m)) || { m: lb.m, src: new Set([lb.src === 'me' ? 'me' : 'ai']), i: -1 }; best = [e]; how = lb.ov > 0 ? '🧠 لە ڕستەی هاوشێوە فێربووە' : lb.src === 'me' ? '✏️ هەڵبژاردەی خۆت' : '🧠 فێربووە'; }
+    else if (list.length) {
+      const g = hdGuess(word, sent, list.map((x) => x.m)); const top = g.list.slice(0, 2).map((m) => byKey.get(hdKey(m))).filter(Boolean);
+      best = g.pos ? top : list.slice(0, 2);
+      how = sent ? (g.pos ? `📴 پێشبینی بە پێی ڕستەکە (${g.pos === 'v' ? 'کردار' : 'ناو'})` : '📴 مانای باوتر') : '📕 مانای باوتر';
+    }
+  }
+  const bk = new Set(best.map((b) => hdKey(b.m)));
+  const rest = list.filter((x) => !bk.has(hdKey(x.m))).sort((a, b) => (b.src.has('me') - a.src.has('me')) || (b.src.size - a.src.size) || a.i - b.i);
+  return { M, best, rest, how, why, senses: ai ? ai.senses || [] : [], pron: ai && ai.pron };
+}
+function hdUCard(word, sent, ai, o = {}) {
+  const w = String(word || '').trim(), X = hdResolve(w, sent, ai); if (!X) return '';
+  const { M, best, rest } = X, en = M.kind === 'en', k = hdKey(w), ed = !!(o.edit);
+  const ph = hdPhrase(w, sent);
+  if (!best.length && !rest.length && !ph && !X.senses.length) return `<div class="hdu"><div class="hdu-empty">📕 ئەم وشەیە لە فەرهەنگەکاندا نییە${ai ? '' : ' — 🤖 Gemini دەتوانێت ڕوونی بکاتەوە'}<button class="hdu-b" data-hdu="edit">✏️ مانای خۆت</button></div></div>`;
+  const pron = en ? (X.pron || hdPronKu(M.lemma || w)) : '';
+  const enTxt = (m) => (/[a-z]/i.test(m) && !/[؀-ۿ]/.test(m) ? ' dir="ltr"' : '');
+  const row = (x) => `<div class="hdu-r" data-roj-pick="${escapeHtml(x.m)}" data-hdu-pick="${escapeHtml(x.m)}"><span${enTxt(x.m)}>${escapeHtml(x.m)}</span><em>${hdSrcIcons(x.src)}</em>${ed ? `<button class="hdu-x" data-hdu="hide:${escapeHtml(x.m)}" aria-label="لابردن">✕</button>` : ''}</div>`;
+  const best1 = best.map((b) => `<b data-roj-pick="${escapeHtml(b.m)}" data-hdu-pick="${escapeHtml(b.m)}"${enTxt(b.m)}>${escapeHtml(b.m)}</b>`).join('<span class="hdu-sep">،</span>');
+  const exId = 'hdx' + Math.random().toString(36).slice(2, 8);
+  return `<div class="hdu ${o.compact ? 'compact' : ''}">
+    ${o.head !== false ? `<div class="hdu-h"><div class="hdu-w"><b${en ? ' dir="ltr"' : ''}>${escapeHtml(M.head || w)}</b>${M.lemma ? `<small>← ${escapeHtml(M.lemma)}</small>` : ''}${pron ? `<small class="hdu-pr">/${escapeHtml(pron)}/${X.pron ? '' : ' ≈'}</small>` : ''}</div>
+      <div class="hdu-tools"><button class="hdu-b" data-hdu="say" aria-label="گوێگرتن">🔊</button><button class="hdu-b ${ed ? 'on' : ''}" data-hdu="edit" aria-label="دەستکاری">✏️</button></div></div>` : ''}
+    ${sent ? `<div class="hdu-s" dir="auto">«${hdMark(String(sent).slice(0, 320), w)}»</div>` : ''}
+    ${ph ? `<div class="hdu-ph"><span>🔗 دەستەواژە:</span><b dir="auto">${escapeHtml(ph.p)}</b><div class="hdu-chips">${ph.means.slice(0, 5).map((m) => `<span class="roj-chip" data-roj-pick="${escapeHtml(m)}" data-hdu-pick="${escapeHtml(m)}"${enTxt(m)}>${escapeHtml(m)}</span>`).join('')}</div></div>` : ''}
+    ${best.length ? `<div class="hdu-best"><div class="hdu-bl">✅ ${sent ? 'لەم ڕستەیەدا' : 'مانای سەرەکی'}</div><div class="hdu-bm">${best1}</div>${X.why ? `<p>${escapeHtml(X.why)}</p>` : ''}<small>${X.how}${best[0] && best[0].src.size ? ' · ' + hdSrcIcons(best[0].src) : ''}</small></div>` : ''}
+    ${X.senses.length ? `<div class="hdu-t">بەم مانایانەش دێت</div><div class="hdu-sn">${X.senses.slice(0, 5).map((s) => `<div class="hdu-r" data-roj-pick="${escapeHtml(s.m)}" data-hdu-pick="${escapeHtml(s.m)}"><span>${escapeHtml(s.m)}${s.when ? `<small>${escapeHtml(s.when)}</small>` : ''}</span><em>🤖</em></div>`).join('')}</div>` : ''}
+    ${rest.length ? `<div class="hdu-t">${X.senses.length ? 'ماناکانی تری فەرهەنگەکان' : 'بەم مانایانەش دێت'} <small>(${toKuDigits(rest.length)})</small></div><div class="hdu-list ${rest.length > 7 && !ed ? 'fold' : ''}">${rest.slice(0, 40).map(row).join('')}</div>${rest.length > 7 && !ed ? '<button class="hdu-more" data-hdu="more">⌄ هەمووی</button>' : ''}` : ''}
+    ${ed ? `<div class="hdu-add"><input class="field" id="hdu-new" placeholder="مانای خۆت بنووسە..." dir="auto"><button class="hdu-b on" data-hdu="add">＋</button></div>` : ''}
+    ${M.syn && M.syn.length ? `<div class="hdu-t">🔁 هاوواتای کوردی</div><div class="hdu-chips">${M.syn.slice(0, 14).map((m) => `<span class="roj-chip" data-roj-pick="${escapeHtml(m)}">${escapeHtml(m)}</span>`).join('')}</div>` : ''}
+    ${M.enRows && M.enRows.length ? `<details class="hdu-det"><summary>🇬🇧 بە ئینگلیزی (${toKuDigits(M.enRows.length)})</summary>${M.enRows.slice(0, 8).map((x) => `<div class="hd-row"><b dir="ltr">${escapeHtml(x.e)}</b><span>${escapeHtml(x.means.slice(0, 5).join('، '))}</span></div>`).join('')}</details>` : ''}
+    ${settings.hdEx === false || o.noEx ? '' : `<div class="hdu-ex" id="${exId}" data-w="${escapeHtml(w)}"></div>`}
+    <div class="hdu-leg">${Object.entries(HD_SRC).map(([, [i, t]]) => `<span>${i} ${t}</span>`).join('')}</div>
+  </div>`;
+}
+/* ---------- 3 📖 examples from your own books ---------- */
+const hdBk = { recs: null, res: new Map(), busy: null };
+async function hdBookRecs() {
+  if (hdBk.recs) return hdBk.recs;
+  const all = await storage.getAllBooksWithStates(), out = [];
+  for (const e of all) {
+    let r = await sharedGet('gcix|' + e.book.id).catch(() => null); if (!r || !r.pages) r = await kuDbGet('idx_' + e.book.id).catch(() => null);
+    if (!r || !r.pages || !r.pages.some((t) => t && t.length > 30)) { out.push({ id: e.book.id, t: e.book.title, none: 1 }); continue; }
+    const read = Math.max(e.state.progressPage || 0, e.state.currentPage || 0), fin = progressPct(e.state, e.book.totalPages) >= 100;
+    out.push({ id: e.book.id, t: e.book.title, pages: r.pages, max: settings.gcSpoil || fin ? r.pages.length : Math.max(1, read + 1) });
+    await sleep(0);
+  }
+  hdBk.recs = out; setTimeout(() => { hdBk.recs = null; }, 180000);   // keep a little while, then free the memory
+  return out;
+}
+async function hdBookEx(word) {
+  const k = hdKey(word); if (hdBk.res.has(k)) return hdBk.res.get(k);
+  const recs = await hdBookRecs(), en = hdIsEnWord(word);
+  const forms = en ? [k] : [...new Set([hdNorm(word), ...(hdKu(word) ? [hdKu(word).head] : [])])];
+  const rx = en ? new RegExp('\\b' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(s|es|ed|ing|\'s)?\\b', 'i') : null;
+  let n = 0; const ex = [];
+  for (const b of recs) {
+    if (b.none) continue;
+    for (let p = 0; p < Math.min(b.max, b.pages.length); p++) {
+      const t = b.pages[p]; if (!t || t.length < 20) continue;
+      let hit = false, at = '';
+      if (en) { const m = t.match(rx); if (m) { hit = true; at = m[0]; } }
+      else { const tn = hdNorm(t); for (const f of forms) { const i = tn.indexOf(f); if (i >= 0 && (i === 0 || /[\s\p{P}]/u.test(tn[i - 1]))) { hit = true; at = f; break; } } }
+      if (!hit) continue; n++;
+      if (ex.length < 3 && !ex.some((x) => x.id === b.id)) { const s = aiSentenceAround(at, t) || t.slice(0, 200); ex.push({ id: b.id, t: b.t, p: p + 1, s: s.slice(0, 260), at }); }
+    }
+    await sleep(0);
+  }
+  const res = { n, ex, none: recs.filter((b) => b.none).length };
+  hdBk.res.set(k, res); return res;
+}
+async function hdFillEx(root) {
+  const box = (root || document).querySelector('.hdu-ex'); if (!box || box.dataset.done) return; box.dataset.done = 1;
+  const w = box.dataset.w; box.innerHTML = '<div class="hdu-t">📖 لە کتێبەکانتدا</div><small class="hdu-wait">دەگەڕێت...</small>';
+  try {
+    const r = await hdBookEx(w); if (!box.isConnected) return;
+    box.innerHTML = `<div class="hdu-t">📖 لە کتێبەکانتدا ${r.n ? `<small>${toKuDigits(r.n)} جار</small>` : ''}</div>` + (r.ex.length ? r.ex.map((x, i) => `<div class="hdu-exr"><q dir="auto">${hdMark(x.s, x.at)}</q><div><small>«${escapeHtml(x.t)}» · لاپەڕە ${toKuDigits(x.p)}</small><button class="hdu-b" data-hdu-go="${escapeHtml(x.id)}:${x.p}">📖 بڕۆ</button></div></div>`).join('') : `<small class="hdu-wait">لەو لاپەڕانەی خوێندووتن نەهاتووە${r.none ? ` · ${toKuDigits(r.none)} کتێب هێشتا ئامادە نەکراون بۆ گەڕان <button class="hdu-b" data-hdu="idx">⚡</button>` : ''}</small>`);
+  } catch (e) { box.innerHTML = ''; }
+}
+/* ---------- wiring: word panel, Gemini, dictionary screen ---------- */
+function hdCandList(word) { const M = hdMerge(word); return M ? M.list.map((x) => x.m).slice(0, 40) : []; }
+function hdPanelPaint(ai) {
+  const box = $('dict-hardi'), c = HD.ctx; if (!box || !c) return;
+  box.innerHTML = hdUCard(c.w, c.sent, ai || c.ai, { edit: c.edit, head: true });
+  if (ai) c.ai = ai;
+  const has = !!box.querySelector('.hdu-r,.hdu-best'); const roj = $('dict-roj'); if (roj) roj.style.display = has ? 'none' : '';
+  hdFillEx(box);
+}
+hdShowFor = async function (word, ctx) {
+  const box = $('dict-hardi'); if (!box) return;
+  const w = String(word || '').trim(); HD.last = w;
+  if (!w || w.length > 50 || w.split(/\s+/).length > 4) { box.innerHTML = ''; const roj = $('dict-roj'); if (roj) roj.style.display = ''; return; }
+  await hdEnsure();
+  if (HD.last !== w) return;
+  const sent = ctx != null ? ctx : await hdSentence(w);
+  HD.ctx = { w, sent, ai: null, edit: false };
+  hdPanelPaint();
+  const X = hdResolve(w, sent, null);
+  if (X && X.best.length && !$('dict-kurdish-meaning').value) { $('dict-kurdish-meaning').value = X.best.map((b) => b.m).slice(0, 2).join('، '); $('dict-auto-badge').textContent = X.how.replace(/^\S+\s/, '') + ' ✓'; }
+  hdCardAdd(w, X && X.best.length ? X.best.map((b) => b.m).slice(0, 2).join('، ') : '', sent);
+};
+hdAiDone = function (word, context, R, out) {
+  try {
+    if (out && out.meaning) { hdLearn(word, (out.fit && out.fit.length && out.cands && out.cands[out.fit[0]]) || out.meaning, context, 'ai'); if (out.pron && hdIsEnWord(word)) { hduLoad().pron[hdKey(word)] = { p: out.pron, at: Date.now() }; hduSave(); } hdCardAdd(word, out.meaning, context); }
+    if (HD.ctx && HD.ctx.w === word) hdPanelPaint(out);
+    if (gHd.cur && gHd.cur.w === word) { gHd.cur.ai = out; hdPaintCard(); }
+  } catch (e) { console.warn('hd ai', e); }
+};
+function hdPatchAi2() {
+  aiDefineWord = async function (word, context) {
+    const cands = hdCandList(word), en = hdIsEnWord(word);
+    const key = 'def3|' + word.toLowerCase() + '|' + aiHash((context || '') + cands.join('|'));
+    const hit = aiCacheGet(key); if (hit) { hdAiDone(word, context, null, hit); return hit; }
+    const prompt = `Word or phrase: «${word}»
+Sentence it appears in (may be empty): «${(context || '').slice(0, 600)}»
+${cands.length ? `Meanings found in the reader's dictionaries (numbered, ${en ? 'Kurdish' : 'mostly English'}):\n${cands.map((m, i) => i + '. ' + m).join('\n')}\n` : ''}
+Explain this word for a Kurdish (Sorani) reader. Use the sentence to pick the sense used HERE.
+Return JSON exactly:
+{"meaning":"short Kurdish meaning that fits THIS sentence, 1-5 words","fit":[${cands.length ? 'numbers of the listed meanings that fit this sentence, best first, max 3; [] if none fits' : ''}],"pos":"part of speech in Kurdish","explanation":"1-2 clear Kurdish sentences: what it means in this sentence","senses":[{"m":"another common meaning of the word, short Kurdish","when":"very short Kurdish note on when it has that meaning"}],"example":"a short example sentence in the word's own language","example_ku":"Kurdish translation of the example","root":"root/base form if useful, else empty","pron":"${en ? 'pronunciation of the English word written in Kurdish letters, e.g. بووک' : ''}"}
+"senses": 2–5 OTHER meanings the word can have (not the one used here); [] if it has only one.`;
+    const r = await aiCall({ prompt, json: true, kind: 'fast' });
+    const out = { meaning: String(r.meaning || '').trim(), pos: String(r.pos || '').trim(), explanation: String(r.explanation || '').trim(), example: String(r.example || '').trim(), example_ku: String(r.example_ku || '').trim(), root: String(r.root || '').trim(), pron: String(r.pron || '').trim(), cands,
+      fit: (Array.isArray(r.fit) ? r.fit : []).map(Number).filter((i) => i >= 0 && i < cands.length), senses: (Array.isArray(r.senses) ? r.senses : []).filter((s) => s && s.m).slice(0, 6).map((s) => ({ m: String(s.m).trim(), when: String(s.when || '').trim() })) };
+    if (out.meaning) aiCachePut(key, out);
+    hdAiDone(word, context, null, out);
+    return out;
+  };
+}
+/* the dictionary screen: search · 🃏 review · ⚙️ */
+const gHd2 = { tab: 'find', rev: null, show: false };
+hdPaintCard = function () {
+  const c = gHd.cur, box = $('hd-card'); if (!c || !box) return;
+  const sent = ($('hd-sent').value || '').trim();
+  box.innerHTML = hdUCard(c.w, sent, c.ai, { edit: c.edit }) + `<div class="hdu-act"><button class="hdu-b" data-hd="star">⭐ وشەکانم</button><button class="hdu-b" data-hd="copy">📋 کۆپی</button>${aiKey && aiKey() ? `<button class="hdu-b gm" data-hd="ai">🤖 ${sent ? 'مانای ئەم ڕستەیە' : 'ڕوونکردنەوەی Gemini'}</button>` : ''}</div>`;
+  hdFillEx(box);
+};
+function hdRefreshOpen() { try { if (HD.ctx && $('dict-hardi') && $('dict-hardi').innerHTML) hdPanelPaint(); if (gHd.cur && $('modal-hd') && !$('modal-hd').classList.contains('hidden')) hdPaintCard(); hdPaintTabs(); } catch {} }
+function hdPaintTabs() {
+  const t = $('hd-tabs'); if (!t) return; const n = hdDue().length;
+  t.innerHTML = `<button class="${gHd2.tab === 'find' ? 'on' : ''}" data-hdt="find">🔎 گەڕان</button><button class="${gHd2.tab === 'rev' ? 'on' : ''}" data-hdt="rev">🃏 دووبارەکردنەوە${n ? `<i>${toKuDigits(n)}</i>` : ''}</button><button class="${gHd2.tab === 'set' ? 'on' : ''}" data-hdt="set">⚙️</button>`;
+  $('hd-main').classList.toggle('hidden', HD.st !== 'ready' || gHd2.tab !== 'find'); $('hd-rev').classList.toggle('hidden', gHd2.tab !== 'rev'); $('hd-set').classList.toggle('hidden', gHd2.tab !== 'set');
+  if (gHd2.tab === 'rev') hdPaintRev(); if (gHd2.tab === 'set') hdPaintSet();
+}
+function hdPaintRev() {
+  const box = $('hd-rev'); if (!box) return; const due = hdDue(), all = Object.values(hduLoad().cards).filter((c) => !c.del);
+  if (!due.length) { const next = all.filter((c) => c.m).sort((a, b) => a.due - b.due)[0]; box.innerHTML = `<div class="hdr-done"><div class="hdr-big">🎉</div><b>ئێستا هیچ کارتێک نییە بۆ دووبارەکردنەوە</b><small>${toKuDigits(all.length)} وشە لە کارتەکانتدا${next ? ` · داهاتوو: ${toKuDigits(Math.max(0, Math.ceil((next.due - Date.now()) / 86400e3)))} ڕۆژی تر` : ''}</small><small>هەر وشەیەک بیگەڕێیت خۆی دەبێتە کارت، لەگەڵ ڕستەکەی.</small></div>${hdBoxesHtml(all)}`; return; }
+  const [k, c] = due[0]; gHd2.rev = gHd2.rev && gHd2.rev.k === k ? gHd2.rev : { k, show: false };
+  const blank = c.ctx ? escapeHtml(c.ctx).replace(new RegExp(escapeHtml(c.w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '<mark>＿＿＿</mark>') : '';
+  box.innerHTML = `<div class="hdr"><div class="hdr-top"><small>${toKuDigits(due.length)} کارت ماوە</small><small>قوتووی ${toKuDigits((c.box || 0) + 1)}</small></div>
+    <div class="hdr-w" ${hdIsEnWord(c.w) ? 'dir="ltr"' : ''}>${escapeHtml(c.w)}</div>
+    ${c.ctx ? `<div class="hdr-ctx" dir="auto">«${gHd2.rev.show ? hdMark(c.ctx, c.w) : blank}»</div>${c.bt ? `<small class="hdr-src">«${escapeHtml(c.bt)}»${c.p ? ' · لاپەڕە ' + toKuDigits(c.p) : ''}</small>` : ''}` : ''}
+    ${gHd2.rev.show ? `<div class="hdr-m">${escapeHtml(c.m)}</div><div class="hdr-btns"><button class="hdr-no" data-hdr="no">😕 نەمزانی</button><button class="hdr-hard" data-hdr="hard">🤔 بە زەحمەت</button><button class="hdr-yes" data-hdr="yes">🙂 زانیم</button></div>` : `<button class="hdr-show" data-hdr="show">👁️ ماناکەی پیشان بدە</button>`}
+    <div class="hdr-foot"><button class="hdu-b" data-hdr="say">🔊</button><button class="hdu-b" data-hdr="del">🗑️ لابردنی ئەم کارتە</button></div></div>${hdBoxesHtml(all)}`;
+}
+function hdBoxesHtml(all) { const b = [0, 0, 0, 0, 0, 0, 0, 0]; all.forEach((c) => { b[Math.min(7, c.box || 0)]++; }); const mx = Math.max(1, ...b); return `<div class="hdr-boxes">${b.map((n, i) => `<div><i style="height:${Math.round((n / mx) * 44) + 4}px"></i><small>${toKuDigits(n)}</small></div>`).join('')}</div><small class="hdr-cap">قوتووەکان: ١ = نوێ ← ٨ = فێربوویت</small>`; }
+function hdRevAct(a) {
+  const due = hdDue(); if (!due.length) return; const [k, c] = due[0];
+  if (a === 'show') { gHd2.rev.show = true; return hdPaintRev(); }
+  if (a === 'say') { hdIsEnWord(c.w) && 'speechSynthesis' in window ? (speechSynthesis.cancel(), speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(c.w), { lang: 'en-US' }))) : vxSpeak(c.w, 'n'); return; }
+  if (a === 'del') { c.del = 1; c.last = Date.now(); }
+  if (a === 'no') { c.box = 0; c.due = Date.now() + 10 * 60e3; }
+  if (a === 'hard') { c.box = Math.max(0, (c.box || 0)); c.due = Date.now() + Math.max(1, HD_IV[c.box] / 2) * 86400e3; }
+  if (a === 'yes') { c.box = Math.min(HD_IV.length - 1, (c.box || 0) + 1); c.due = Date.now() + HD_IV[c.box] * 86400e3; }
+  c.last = Date.now(); gHd2.rev = null; hduSave(); if (typeof haptic === 'function') haptic(8); hdPaintTabs();
+}
+function hdPaintSet() {
+  const box = $('hd-set'); if (!box) return; const d = hduLoad();
+  const tg = (k, t, sub) => `<label class="hds-tg"><input type="checkbox" data-hds="${k}" ${settings[k] === false ? '' : 'checked'}><span><b>${t}</b><small>${sub}</small></span></label>`;
+  box.innerHTML = `${tg('hdQuick', '👆 کارتی خێرا', 'کاتێک وشەیەک هەڵدەبژێریت، ماناکەی لەسەر شریتەکە دەردەکەوێت')}
+  ${tg('hdAuto', '🃏 هەموو وشەیەک ببێتە کارت', 'هەر وشەیەک بیگەڕێیت لەگەڵ ڕستەکەی دەچێتە دووبارەکردنەوە')}
+  ${tg('hdEx', '📖 نموونە لە کتێبەکانم', 'لەژێر هەر وشەیەک ڕستەی ڕاستەقینە لە کتێبەکانت')}
+  <div class="hds-st"><div><b>${toKuDigits(Object.keys(d.learn).length)}</b><small>🧠 وشەی فێربوو</small></div><div><b>${toKuDigits(Object.keys(d.edits).length)}</b><small>✏️ مانای خۆت</small></div><div><b>${toKuDigits(Object.values(d.cards).filter((c) => !c.del).length)}</b><small>🃏 کارت</small></div></div>
+  <small class="hds-note">${typeof fz !== 'undefined' && fz.user ? '☁️ ئەمانە دەچنە ئەکاونتەکەت و لە هەموو ئامێرەکانت دەبن.' : '📱 بۆ ئەوەی بچنە ئەکاونتەکەت، لە 👥 بچۆ ژوورەوە.'}</small>
+  <div class="hds-row">${HD.st === 'ready' ? `<span>📕 هەردی: ${toKuDigits(HD.nEn.toLocaleString('en'))} + ${toKuDigits(HD.nKu.toLocaleString('en'))}</span><button class="hdu-b" data-hd="remove">🗑️ لابردنی هەردی</button>` : `<label class="hdu-b on">📥 دانانی هەردی<input type="file" id="hd-file2" hidden></label>`}</div>
+  <button class="hdu-b" data-hds-forget>🧹 سڕینەوەی ئەوەی فێربووە</button>`;
+}
+function initPart28b() {
+  p11Add(`
+.hdu{display:grid;gap:8px;padding:11px 12px;border-radius:16px;background:linear-gradient(180deg,rgba(38,24,10,.78),rgba(22,14,6,.78));border:1px solid rgba(212,175,55,.3);font-size:13px;line-height:1.75;color:#f3e6c4;margin-top:6px}
+.hdu-h{display:flex;align-items:flex-start;gap:8px}.hdu-w{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px}.hdu-w b{font-size:20px;color:#fde68a;font-weight:700}.hdu-w small{font-size:11.5px;color:#d6c08a}.hdu-pr{direction:rtl;background:rgba(212,175,55,.14);padding:0 7px;border-radius:99px}
+.hdu-tools{display:flex;gap:4px}.hdu-b{display:inline-flex;align-items:center;gap:3px;padding:4px 10px;min-height:30px;border-radius:99px;background:rgba(212,175,55,.12);border:1px solid rgba(212,175,55,.25);color:#f3e2b4;font-size:12px;cursor:pointer}.hdu-b.on{background:#d4af37;color:#2a1a08;border-color:#d4af37;font-weight:700}.hdu-b.gm{background:rgba(59,130,246,.18);border-color:rgba(96,165,250,.4)}
+.hdu-s{font-size:12.5px;padding:6px 10px;border-radius:10px;background:rgba(0,0,0,.25);color:#e9dcb8}.hdu-s mark,.hdu-exr mark,.hdr-ctx mark{background:rgba(212,175,55,.45);color:inherit;border-radius:3px;padding:0 2px}
+.hdu-ph{display:grid;gap:4px;padding:7px 10px;border-radius:11px;background:rgba(168,85,247,.13);border:1px solid rgba(192,132,252,.38)}.hdu-ph span{font-size:11px;color:#e9d5ff}.hdu-ph b{font-size:15px;color:#f3e8ff}
+.hdu-best{padding:8px 11px;border-radius:12px;background:rgba(34,197,94,.13);border:1px solid rgba(74,222,128,.4)}.hdu-bl{font-size:11px;color:#86efac}.hdu-bm{font-size:17px;color:#dcfce7;font-weight:700;display:flex;flex-wrap:wrap;gap:2px 6px}.hdu-bm b{cursor:pointer}.hdu-sep{opacity:.5}.hdu-best p{margin:3px 0 0;font-size:12.5px;color:#d1fae5}.hdu-best small{display:block;font-size:10.5px;color:#a7c4b0;margin-top:2px}
+.hdu-t{font-size:11.5px;color:#f3d078;font-weight:700;margin-top:2px}.hdu-t small{font-weight:400;opacity:.7}
+.hdu-list,.hdu-sn{display:grid;gap:3px}.hdu-list.fold{max-height:236px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 78%,transparent)}.hdu-more{font-size:12px;color:#f3d078;justify-self:center}
+.hdu-r{display:flex;align-items:center;gap:6px;padding:5px 9px;border-radius:9px;background:rgba(212,175,55,.07);cursor:pointer}.hdu-r:active{background:rgba(212,175,55,.2)}.hdu-r>span{flex:1;min-width:0}.hdu-r small{display:block;font-size:10.5px;opacity:.7}.hdu-r em{font-style:normal;font-size:11px;display:flex;gap:1px;opacity:.85}.hdu-r em i,.hdu-best i{font-style:normal}.hdu-x{width:24px;height:24px;border-radius:7px;background:rgba(239,68,68,.25);font-size:11px}
+.hdu-add{display:flex;gap:6px}.hdu-add input{flex:1;min-width:0}
+.hdu-chips{display:flex;flex-wrap:wrap;gap:4px}.hdu-det summary{cursor:pointer;font-size:11.5px;color:#f3d078}
+.hdu-ex{display:grid;gap:5px}.hdu-ex:empty{display:none}.hdu-exr{padding:6px 9px;border-radius:10px;background:rgba(0,0,0,.2);display:grid;gap:3px}.hdu-exr q{font-size:12.5px;quotes:'«' '»'}.hdu-exr>div{display:flex;align-items:center;justify-content:space-between;gap:6px}.hdu-exr small{font-size:10.5px;opacity:.7}.hdu-wait{font-size:11px;opacity:.65}
+.hdu-leg{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:9.5px;opacity:.5;border-top:1px dashed rgba(212,175,55,.2);padding-top:5px}
+.hdu-empty{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;opacity:.9}
+.hdu-act{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.hdu.compact .hdu-leg,.hdu.compact .hdu-det{display:none}
+#hd-tabs{display:flex;gap:5px;padding:3px;border-radius:99px;background:rgba(0,0,0,.25);width:max-content;max-width:100%}#hd-tabs button{padding:6px 14px;border-radius:99px;font-size:13px;color:#e9dcb8;display:flex;align-items:center;gap:5px}#hd-tabs button.on{background:#d4af37;color:#2a1a08;font-weight:700}#hd-tabs i{font-style:normal;font-size:10.5px;background:#ef4444;color:#fff;border-radius:99px;padding:0 6px}
+.hdr{display:grid;gap:10px;justify-items:center;text-align:center;padding:18px 12px;border-radius:18px;background:linear-gradient(180deg,rgba(38,24,10,.85),rgba(22,14,6,.85));border:1px solid rgba(212,175,55,.35);max-width:560px;margin:0 auto}
+.hdr-top{display:flex;justify-content:space-between;width:100%;font-size:11px;opacity:.7}.hdr-w{font-size:30px;font-weight:700;color:#fde68a}.hdr-ctx{font-size:14px;line-height:1.9;padding:8px 12px;border-radius:12px;background:rgba(0,0,0,.25)}.hdr-src{font-size:10.5px;opacity:.6}
+.hdr-m{font-size:19px;color:#bbf7d0;font-weight:700}.hdr-show{padding:10px 22px;border-radius:99px;background:#d4af37;color:#2a1a08;font-weight:700}
+.hdr-btns{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;width:100%}.hdr-btns button{padding:10px 4px;border-radius:14px;font-weight:700;font-size:13px}.hdr-no{background:rgba(239,68,68,.25);color:#fecaca}.hdr-hard{background:rgba(245,158,11,.25);color:#fde68a}.hdr-yes{background:rgba(34,197,94,.28);color:#bbf7d0}
+.hdr-foot{display:flex;gap:6px}.hdr-done{display:grid;gap:6px;justify-items:center;text-align:center;padding:22px 10px}.hdr-big{font-size:40px}.hdr-done small{opacity:.7}
+.hdr-boxes{display:flex;justify-content:center;align-items:flex-end;gap:8px;margin-top:14px}.hdr-boxes div{display:grid;justify-items:center;gap:2px}.hdr-boxes i{width:18px;border-radius:5px 5px 2px 2px;background:linear-gradient(#d4af37,#8a6a1a)}.hdr-boxes small{font-size:10px;opacity:.7}.hdr-cap{display:block;text-align:center;font-size:10px;opacity:.5;margin-top:4px}
+#hd-set{display:grid;gap:8px}.hds-tg{display:flex;gap:10px;align-items:flex-start;padding:9px 11px;border-radius:12px;background:rgba(20,12,6,.5);border:1px solid rgba(212,175,55,.18);cursor:pointer}.hds-tg input{margin-top:5px;width:18px;height:18px;accent-color:#d4af37}.hds-tg b{display:block;font-size:13.5px}.hds-tg small{font-size:11.5px;opacity:.7}
+.hds-st{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.hds-st div{display:grid;justify-items:center;padding:9px;border-radius:12px;background:rgba(212,175,55,.08)}.hds-st b{font-size:20px;color:#fde68a}.hds-st small{font-size:10.5px;opacity:.75}.hds-note{font-size:11px;opacity:.7}.hds-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px}
+#hd-quick{display:flex;align-items:center;gap:6px;max-width:min(92vw,420px);padding:6px 10px;margin-top:6px;border-radius:12px;background:rgba(14,9,4,.92);border:1px solid rgba(212,175,55,.4);color:#f3e6c4;font-size:13px;line-height:1.6;box-shadow:0 8px 24px rgba(0,0,0,.35)}#hd-quick.hidden{display:none}
+#hd-quick b{color:#bbf7d0;font-size:14.5px}#hd-quick .q-o{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.75;font-size:12px}#hd-quick .q-pr{font-size:11px;opacity:.7}#hd-quick button{flex:none;padding:3px 9px;border-radius:99px;background:#d4af37;color:#2a1a08;font-size:11.5px;font-weight:700}
+`, '');
+  // the dictionary screen gets tabs: 🔎 · 🃏 · ⚙️
+  const main = $('hd-main');
+  if (main) {
+    main.insertAdjacentHTML('beforebegin', '<div id="hd-tabs"></div>');
+    main.insertAdjacentHTML('afterend', '<div id="hd-rev" class="hidden"></div><div id="hd-set" class="hidden"></div>');
+    const oldPaint = hdPaint; hdPaint = function () { oldPaint.apply(this, arguments); hdPaintTabs(); };
+  }
+  const m = $('modal-hd');
+  if (m) {
+    m.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-hdt]'); if (t) { gHd2.tab = t.dataset.hdt; hdPaintTabs(); return; }
+      const r = e.target.closest('[data-hdr]'); if (r) { hdRevAct(r.dataset.hdr); return; }
+      if (e.target.closest('[data-hds-forget]')) { confirmDialog({ title: '🧹 سڕینەوەی فێربوون', message: 'ئەو ماناییانەی فەرهەنگەکە لە ڕستەکانەوە فێربووە دەسڕێنەوە (کارت و ماناکانی خۆت دەمێنن).', okText: 'سڕینەوە', danger: true }).then((ok) => { if (ok) { hduLoad().learn = {}; hduSave(); hdPaintSet(); } }); return; }
+    });
+    m.addEventListener('change', (e) => { const s = e.target.closest('[data-hds]'); if (s) { settings[s.dataset.hds] = s.checked; saveSettings(); } if (e.target.id === 'hd-file2') { hdImport(e.target.files[0]).then(hdPaintTabs); e.target.value = ''; } });
+  }
+  // card actions anywhere (word panel + dictionary screen)
+  document.addEventListener('click', async (e) => {
+    if (!e.target.closest) return;
+    const go = e.target.closest('[data-hdu-go]'); if (go) { const [bid, p] = go.dataset.hduGo.split(':'); closeModal('modal-hd'); try { hideSelectionBar(); } catch {} k17OpenAt(bid, +p).catch(() => {}); return; }
+    const b = e.target.closest('[data-hdu]'); if (!b || !b.closest('.hdu')) return;
+    const a = b.dataset.hdu, inPanel = !!b.closest('#dict-hardi'), cur = inPanel ? HD.ctx : gHd.cur; if (!cur) return;
+    const repaint = () => (inPanel ? hdPanelPaint() : hdPaintCard());
+    if (a === 'say') { const w = cur.w; if (hdIsEnWord(w) && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(w), { lang: 'en-US', rate: 0.9 })); } else vxSpeak(w, 'n'); return; }
+    if (a === 'edit') { cur.edit = !cur.edit; repaint(); if (cur.edit) setTimeout(() => { const i = $('hdu-new'); if (i) i.focus(); }, 30); return; }
+    if (a === 'add') { const i = $('hdu-new'), v = (i && i.value || '').trim(); if (!v) return; const d = hduLoad(), k = hdKey(cur.w); d.edits[k] = [v, ...(d.edits[k] || []).filter((x) => x !== v)].slice(0, 8); d.hide[k] = (d.hide[k] || []).filter((x) => hdKey(x) !== hdKey(v)); hdLearn(cur.w, v, inPanel ? cur.sent : '', 'me'); hduSave(); showToast('✏️ مانای خۆت زیاد کرا', 'success'); return repaint(); }
+    if (a.startsWith('hide:')) { const v = a.slice(5), d = hduLoad(), k = hdKey(cur.w); d.hide[k] = [...new Set([...(d.hide[k] || []), v])]; if (d.edits[k]) d.edits[k] = d.edits[k].filter((x) => x !== v); if (d.learn[k]) d.learn[k] = d.learn[k].filter((x) => x.m !== v); hduSave(); return repaint(); }
+    if (a === 'more') { const l = b.previousElementSibling; if (l) l.classList.remove('fold'); b.remove(); return; }
+    if (a === 'idx') { closeModal('modal-hd'); try { hideSelectionBar(); } catch {} openGlobalSearch(); return; }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest || e.target.closest('[data-hdu]')) return;
+    const pick = e.target.closest('[data-hdu-pick]');
+    if (pick && pick.closest('.hdu')) {
+      const inPanel = !!pick.closest('#dict-hardi'), w = inPanel ? HD.ctx && HD.ctx.w : gHd.cur && gHd.cur.w, sent = inPanel ? HD.ctx && HD.ctx.sent : ($('hd-sent') || {}).value;
+      if (w) { hdLearn(w, pick.dataset.hduPick, sent, 'me'); hdCardAdd(w, pick.dataset.hduPick, sent); pick.classList.add('picked'); if (!inPanel) showToast('🧠 لەبیرم دەمێنێت: ' + pick.dataset.hduPick, 'success'); }
+    }
+  });
+  document.addEventListener('keydown', (e) => { if (e.target && e.target.id === 'hdu-new' && e.key === 'Enter') { e.preventDefault(); const b = e.target.closest('.hdu').querySelector('[data-hdu="add"]'); if (b) b.click(); } });
+  hdPatchAi2();
+  // 👆 quick card on the selection bar
+  const bar = $('selection-floating-bar');
+  if (bar) bar.insertAdjacentHTML('beforeend', '<div id="hd-quick" class="hidden"></div>');
+  if (typeof selSettle === 'function') {
+    const pS = selSettle;
+    selSettle = function () {
+      const r = pS.apply(this, arguments);
+      try { hdQuick(); } catch (e) { console.warn('hd quick', e); }
+      return r;
+    };
+  }
+  document.addEventListener('click', (e) => { const q = e.target.closest && e.target.closest('#hd-quick [data-hq]'); if (!q) return; e.preventDefault(); e.stopPropagation(); const w = $('hd-quick').dataset.w; if (q.dataset.hq === 'more') openDictionaryFor(w); if (q.dataset.hq === 'say') { if (hdIsEnWord(w) && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(w), { lang: 'en-US' })); } else vxSpeak(w, 'n'); } }, true);
+  // review reminders: smart panel + search
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-hdr" class="smart-tile"><span>🃏</span>دووبارەکردنەوەی وشەکان</button>');
+  const sr = $('smart-hdr'); if (sr) sr.addEventListener('click', () => { gHd2.tab = 'rev'; openHardi(); });
+  FX.push({ id: 'hdr', ic: '🃏', t: 'دووبارەکردنەوەی ئەو وشانەی گەڕاوتن — لەگەڵ ڕستەکانیان', cat: 'learn', run: '#smart-hdr', book: 0, kw: 'review flashcards words vocabulary دووبارەکردنەوە کارت وشە فێربوون' });
+}
+function hdQuick() {
+  const q = $('hd-quick'); if (!q) return;
+  const sel = (selCache && selCache.text || '').trim(), dictOpen = !$('sel-dictionary-panel').classList.contains('hidden');
+  if (settings.hdQuick === false || dictOpen || !sel || sel.length > 40 || sel.split(/\s+/).length > 3 || $('selection-floating-bar').classList.contains('hidden')) { q.classList.add('hidden'); return; }
+  if (q.dataset.w === sel && !q.classList.contains('hidden')) return;
+  q.dataset.w = sel;
+  const paint = (sent) => {
+    if (q.dataset.w !== sel) return;
+    const X = hdResolve(sel, sent, null); const ph = sent ? hdPhrase(sel, sent) : null;
+    if (!X || (!X.best.length && !ph)) { q.classList.add('hidden'); return; }
+    const best = ph ? `🔗 ${escapeHtml(ph.p)}: ${escapeHtml(ph.means.slice(0, 2).join('، '))}` : escapeHtml(X.best.map((b) => b.m).slice(0, 2).join('، '));
+    const pr = hdIsEnWord(sel) ? hdPronKu(X.M.lemma || sel) : '';
+    q.innerHTML = `<b dir="auto">${best}</b>${pr ? `<span class="q-pr">/${escapeHtml(pr)}/</span>` : ''}<span class="q-o">${escapeHtml(X.rest.slice(0, 3).map((x) => x.m).join('، '))}</span><button data-hq="say" aria-label="گوێگرتن">🔊</button><button data-hq="more">زیاتر ⌄</button>`;
+    q.classList.remove('hidden'); try { selPlace(); } catch {}
+  };
+  if (HD.st !== 'ready') { hdEnsure().then((ok) => ok && hdSentence(sel).then(paint)); return; }
+  hdSentence(sel).then(paint);
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
