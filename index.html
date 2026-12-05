@@ -14,7 +14,7 @@
   /* 🐞 the very first script: catches every error from the first millisecond, even if the app fails to start */
   (function () {
     var KEY = 'kurdish_errlog_v1', SES = 'kurdish_session_v1', buf = [];
-    window.__APP_BUILD__ = '2026-12-02 23:41';
+    window.__APP_BUILD__ = '2026-12-05 03:51';
     function load() { try { var v = JSON.parse(localStorage.getItem(KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
     function save(list) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-300))); } catch (e) { try { localStorage.setItem(KEY, JSON.stringify(list.slice(-60))); } catch (e2) {} } }
     function ctx() { try { return window.__klogCtx ? window.__klogCtx() : ''; } catch (e) { return ''; } }
@@ -8639,6 +8639,7 @@ function initFeatures() {
   try { initPart23a(); } catch (e) { console.error('initPart23a', e); }
   try { initPart24a(); } catch (e) { console.error('initPart24a', e); }
   try { initPart25a(); } catch (e) { console.error('initPart25a', e); }
+  try { initPart28a(); } catch (e) { console.error('initPart28a', e); }
   try { initPart27a(); } catch (e) { console.error('initPart27a', e); }
   try { initPart26a(); } catch (e) { console.error('initPart26a', e); }
   try { initPart16b(); } catch (e) { console.error('initPart16b', e); }
@@ -31452,6 +31453,290 @@ function initPart27a() {
   // a whole-book job that was running before a reload carries on
   setTimeout(async () => { try { const r = await sharedGet('gcjob'); if (r && r.job && !gc.job) { gc.job = Object.assign(r.job, { running: false }); gcPaintJob(); if (gc.job.st === 'run') gcJobRun(); } } catch {} gcQueueKick(); }, window.__GC_BOOT__ != null ? window.__GC_BOOT__ : 9000);
   document.addEventListener('click', (e) => { const b = e.target.closest('#gc-jobpill [data-gc]'); if (b) { e.preventDefault(); gcAct(b.dataset.gc); } });
+}
+
+/* =====================================================================
+   PART 28a — 📕 HARDI DICTIONARY (offline) + meaning-in-this-sentence
+   • you import the dictionary file once (it stays on this device only:
+     never in the public app files) → ~78k English and ~117k Kurdish entries
+   • every word you tap: ✅ the meaning that fits THIS sentence first,
+     then «also means…» — Gemini picks when online, a smart guess offline
+   • 📕 a full dictionary screen: type-ahead in Kurdish and English,
+     paste a sentence to get the right sense, 🔊, ⭐ to your words
+   ===================================================================== */
+const HD = { st: 'none', en: null, enIdx: null, ku: null, enKeys: null, kuKeys: null, nEn: 0, nKu: 0, p: null, last: null };
+function hdNorm(w) { return kuNormWord(String(w || '')).replace(/ھ/g, 'ه').replace(/ى/g, 'ی').toLowerCase().trim(); }
+function hdParse(text) {
+  if (!text.startsWith('HARDI1\n')) throw new Error('format');
+  const cut = text.indexOf('\n\u0000\n'); if (cut < 0) throw new Error('format');
+  const en = [], enIdx = new Map(), ku = new Map();
+  let s = 7;
+  while (s < cut) { let e = text.indexOf('\n', s); if (e < 0 || e > cut) e = cut; const t = text.indexOf('\t', s); if (t > s && t < e) { const w = text.slice(s, t); if (!enIdx.has(w.toLowerCase())) enIdx.set(w.toLowerCase(), en.length / 2); en.push(w, text.slice(t + 1, e)); } s = e + 1; }
+  s = cut + 3;
+  while (s < text.length) { let e = text.indexOf('\n', s); if (e < 0) e = text.length; const t = text.indexOf('\t', s); if (t > s && t < e) ku.set(hdNorm(text.slice(s, t)), text.slice(t + 1, e)); s = e + 1; }
+  return { en, enIdx, ku };
+}
+async function hdEnsure() {
+  if (HD.st === 'ready') return true; if (HD.st === 'missing') return false;
+  if (HD.p) return HD.p;
+  HD.p = (async () => {
+    const r = await kuDbGet('hardi_v1').catch(() => null);
+    if (!r || !r.z) { HD.st = 'missing'; return false; }
+    try { const P = hdParse(new TextDecoder().decode(fflate.unzlibSync(new Uint8Array(r.z)))); Object.assign(HD, P, { st: 'ready', nEn: P.enIdx.size, nKu: P.ku.size }); return true; }
+    catch (e) { console.warn('hardi', e); HD.st = 'missing'; return false; }
+  })();
+  const ok = await HD.p; HD.p = null; return ok;
+}
+async function hdImport(file) {
+  if (!file) return;
+  showToast('📕 فەرهەنگەکە دادەنرێت...', 'info');
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if (/\.xlsx$/i.test(file.name)) throw Object.assign(new Error('xlsx'), { xlsx: true });
+    const text = new TextDecoder().decode(fflate.unzlibSync(buf));
+    const P = hdParse(text);
+    if (P.enIdx.size < 1000) throw new Error('small');
+    await kuDbPut({ id: 'hardi_v1', z: buf, n: P.enIdx.size, at: Date.now(), name: file.name });
+    Object.assign(HD, P, { st: 'ready', nEn: P.enIdx.size, nKu: P.ku.size, enKeys: null, kuKeys: null });
+    showToast(`📕 فەرهەنگی هەردی دانرا: ${toKuDigits(HD.nEn.toLocaleString('en'))} ئینگلیزی · ${toKuDigits(HD.nKu.toLocaleString('en'))} کوردی`, 'success');
+  } catch (e) { showToast(e.xlsx ? '📕 فایلی Excel ڕاستەوخۆ زۆر گەورەیە بۆ iPad — فایلی hardi.kdz دابنێ' : '📕 ئەم فایلە فەرهەنگی هەردی نییە (hardi.kdz)', 'error'); }
+  if (typeof hdPaint === 'function') hdPaint();
+}
+async function hdRemove() {
+  if (!(await confirmDialog({ title: '📕 لابردنی فەرهەنگ', message: 'فەرهەنگی هەردی لەم ئامێرە لادەبرێت. هەر کاتێک بتەوێت دەتوانیت دووبارە دایبنێیتەوە.', okText: 'لابردن', danger: true }))) return;
+  try { const tx = storage._tx(['pdfs'], 'readwrite'); tx.objectStore('pdfs').delete('hardi_v1'); await storage._done(tx); } catch {}
+  Object.assign(HD, { st: 'missing', en: null, enIdx: null, ku: null, enKeys: null, kuKeys: null, nEn: 0, nKu: 0 });
+  hdPaint();
+}
+function hdSplit(m) { return String(m || '').split('،').map((x) => x.trim()).filter(Boolean); }
+/** English word → { head, means[] } */
+function hdEn(word) {
+  if (HD.st !== 'ready') return null;
+  const w = String(word || '').trim().toLowerCase().replace(/[.,!?;:"'()«»؟،\[\]{}<>—–“”‘’]/g, '').replace(/\s+/g, ' ');
+  if (!w || !/[a-z]/.test(w)) return null;
+  for (const s of [w, ...(w.includes(' ') ? [] : enStems(w))]) { const i = HD.enIdx.get(s); if (i != null) return { head: HD.en[i * 2], means: hdSplit(HD.en[i * 2 + 1]) }; }
+  return null;
+}
+/** Kurdish word (any inflection) → { head, en:[{e,means}], syn[] } */
+function hdKu(word) {
+  if (HD.st !== 'ready') return null;
+  const w = hdNorm(word); if (!w || !/[؀-ۿ]/.test(w)) return null;
+  const tries = [w];
+  if (!w.includes(' ')) {
+    try { kuAnalyze(w).forEach((a) => tries.push(hdNorm(a.base))); } catch {}
+    let cur = w; for (let i = 0; i < 3; i++) { const s = KU_SUFFIXES.find((x) => cur.length > x.length + 1 && cur.endsWith(x)); if (!s) break; cur = cur.slice(0, -s.length); tries.push(cur, cur + 'ە'); }
+    tries.slice().forEach((t) => { const m = t.match(/^(دە|نا|نە|ب|ئە)(.{3,})$/); if (m) tries.push(m[2]); });
+  }
+  for (const t of tries) {
+    const ids = HD.ku.get(t); if (!ids) continue;
+    const en = ids.split(',').map((x) => parseInt(x, 36)).filter((i) => i * 2 < HD.en.length).map((i) => ({ e: HD.en[i * 2], means: hdSplit(HD.en[i * 2 + 1]) }));
+    en.sort((a, b) => { const pa = a.means.findIndex((m) => hdNorm(m) === t), pb = b.means.findIndex((m) => hdNorm(m) === t); return (pa < 0 ? 99 : pa) - (pb < 0 ? 99 : pb) || a.means.length - b.means.length; });
+    const cnt = new Map(); en.slice(0, 12).forEach((x) => x.means.forEach((m) => { const k = hdNorm(m.replace(/\(.*?\)/g, '')); if (k && k !== t && k.length > 1) cnt.set(m, (cnt.get(m) || 0) + 1); }));
+    const syn = [...cnt.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0]).slice(0, 18);
+    return { head: t, en: en.slice(0, 14), syn };
+  }
+  return null;
+}
+/* ---------- which meaning fits THIS sentence (offline guess) ---------- */
+function hdPosEn(word, sent) {
+  const w = String(word).toLowerCase().trim(), s = ' ' + String(sent || '').toLowerCase().replace(/[^a-z' ]+/g, ' ') + ' ';
+  const m = s.match(new RegExp("([a-z']+)\\s+" + w.replace(/[^a-z' ]/g, '') + "\\b"));
+  const prev = m ? m[1] : '';
+  if (/^(a|an|the|this|that|these|those|my|your|his|her|its|our|their|of|some|any|every|each|no|one|two|in|on|at|with|for|from|by)$/.test(prev)) return 'n';
+  if (/^(to|will|would|can|could|should|must|may|might|shall|did|do|does|don't|didn't|doesn't|won't|i|you|we|they|he|she|not|never|let|please|always|often)$/.test(prev)) return 'v';
+  if (/(ed|ing)$/.test(w) && w.length > 5) return 'v';
+  return '';
+}
+function hdIsVerbKu(m) { const last = String(m).replace(/\(.*?\)/g, '').trim().split(/\s+/).pop() || ''; return last.length > 3 && (/^(دە|ئە|نا|نە).{1,}(ات|ێت|ێ|ا|ن|م|یت|ین|ەن)$/.test(last) || /(دن|تن|ین|وون|ان)$/.test(last)); }
+function hdGuess(word, sent, means) {
+  const pos = /[a-z]/i.test(word) ? hdPosEn(word, sent) : '';
+  let ord = means.map((m, i) => ({ m, i }));
+  if (pos === 'v') ord.sort((a, b) => (hdIsVerbKu(b.m) - hdIsVerbKu(a.m)) || a.i - b.i);
+  else if (pos === 'n') ord.sort((a, b) => (hdIsVerbKu(a.m) - hdIsVerbKu(b.m)) || a.i - b.i);
+  return { pos, list: ord.map((x) => x.m) };
+}
+/* ---------- the dictionary-panel card ---------- */
+function hdSentence(word) {
+  return (async () => { try { if (selCache && selCache.page) return aiSentenceAround(word, await textOfPage(selCache.page)); } catch {} return ''; })();
+}
+function hdMark(sent, word) { const i = sent.toLowerCase().indexOf(String(word).toLowerCase()); return i < 0 ? escapeHtml(sent) : escapeHtml(sent.slice(0, i)) + '<mark>' + escapeHtml(sent.slice(i, i + word.length)) + '</mark>' + escapeHtml(sent.slice(i + word.length)); }
+function hdCandidates(word) {
+  const e = hdEn(word); if (e) return { kind: 'en', head: e.head, cands: e.means };
+  const k = hdKu(word); if (k) return { kind: 'ku', head: k.head, cands: k.en.map((x) => x.e), ku: k };
+  return null;
+}
+function hdCardHtml(word, sent, R, ai) {
+  if (!R && !ai) return '';
+  let best = '', why = '', src = '', others = [], senses = [];
+  if (ai && (ai.fit || ai.meaning)) {
+    const fit = (ai.fit || []).map((i) => R && R.cands[i]).filter(Boolean);
+    best = R && R.kind === 'en' ? (fit.slice(0, 3).join('، ') || ai.meaning) : ai.meaning;
+    if (R && R.kind === 'ku' && fit.length) best = ai.meaning + ` <span dir="ltr" class="hd-en">(${escapeHtml(fit.slice(0, 2).join(', '))})</span>`; else best = escapeHtml(best);
+    why = ai.explanation || ''; src = '🤖 Gemini'; senses = ai.senses || [];
+    others = R ? R.cands.filter((m) => !fit.includes(m)) : [];
+  } else if (R) {
+    const g = hdGuess(word, sent, R.cands);
+    best = R.kind === 'en' ? escapeHtml(g.list.slice(0, 2).join('، ')) : `<span dir="ltr" class="hd-en">${escapeHtml(g.list.slice(0, 2).join(', '))}</span>`;
+    src = sent ? (g.pos ? `📴 پێشبینی بە پێی ڕستەکە (${g.pos === 'v' ? 'کردار' : 'ناو'})` : '📴 مانای باوتر') : '📕 مانای باوتر';
+    others = g.list.slice(2);
+  }
+  const chip = (m) => `<span class="roj-chip" data-roj-pick="${escapeHtml(m)}" ${/[a-z]/i.test(m) ? 'dir="ltr"' : ''}>${escapeHtml(m)}</span>`;
+  const kuRows = R && R.kind === 'ku' ? R.ku.en.slice(0, 8).map((x) => `<div class="hd-row"><b dir="ltr">${escapeHtml(x.e)}</b><span>${escapeHtml(x.means.slice(0, 5).join('، '))}</span></div>`).join('') : '';
+  return `<div class="hd-card">
+    <div class="hd-top"><span class="dl-tag">📕 هەردی</span>${sent ? '<small>لەم ڕستەیەدا:</small>' : ''}</div>
+    ${sent ? `<div class="hd-sent" dir="auto">«${hdMark(sent.slice(0, 320), word)}»</div>` : ''}
+    <div class="hd-best"><span>✅</span><div><b data-roj-pick="${escapeHtml(String(best).replace(/<[^>]+>/g, ''))}">${best}</b>${why ? `<p>${escapeHtml(why)}</p>` : ''}<small>${src}</small></div></div>
+    ${senses.length ? `<div class="hd-sub">بەم مانایانەش دێت:</div>${senses.slice(0, 6).map((s) => `<div class="hd-sense" data-roj-pick="${escapeHtml(s.m)}"><b>${escapeHtml(s.m)}</b>${s.when ? `<small>${escapeHtml(s.when)}</small>` : ''}</div>`).join('')}` : ''}
+    ${others.length ? `<div class="hd-sub">${senses.length ? 'ماناکانی تری فەرهەنگ:' : 'بەم مانایانەش دێت:'}</div><div class="hd-chips">${others.slice(0, 24).map(chip).join('')}</div>` : ''}
+    ${kuRows ? `<details class="hd-det"><summary>🇬🇧 بە ئینگلیزی (${toKuDigits(R.ku.en.length)})</summary>${kuRows}</details>` : ''}
+    ${R && R.kind === 'ku' && R.ku.syn.length ? `<div class="hd-sub">🔁 هاوواتای کوردی:</div><div class="hd-chips">${R.ku.syn.slice(0, 14).map(chip).join('')}</div>` : ''}
+  </div>`;
+}
+async function hdShowFor(word, ctx) {
+  const box = $('dict-hardi'); if (!box) return;
+  const w = String(word || '').trim(); HD.last = w;
+  if (!w || w.length > 50 || w.split(/\s+/).length > 4) { box.innerHTML = ''; return; }
+  if (!(await hdEnsure())) { box.innerHTML = `<div class="hd-card hd-miss"><span>📕 فەرهەنگی هەردی (بێ ئینتەرنێت) دانەنراوە</span><button class="chip !py-0.5 !text-[11px]" data-hd-open>📥 دانان</button></div>`; return; }
+  if (HD.last !== w) return;
+  const sent = ctx != null ? ctx : await hdSentence(w);
+  const R = hdCandidates(w);
+  HD.ctx = { w, sent, R };
+  box.innerHTML = hdCardHtml(w, sent, R, null) || '<div class="hd-card hd-miss"><span>📕 لە فەرهەنگی هەردیدا نییە</span></div>';
+  if (R && !$('dict-kurdish-meaning').value) { const g = hdGuess(w, sent, R.cands); $('dict-kurdish-meaning').value = g.list.slice(0, 3).join('، '); $('dict-auto-badge').textContent = '📕 هەردی ✓'; }
+}
+/* Gemini: the same single request the dictionary already makes, now also choosing from the dictionary's meanings */
+function hdPatchAi() {
+  aiDefineWord = async function (word, context) {
+    const R = HD.st === 'ready' ? hdCandidates(word) : null, cands = R ? R.cands.slice(0, 40) : [];
+    const key = 'def2|' + word.toLowerCase() + '|' + aiHash((context || '') + cands.join('|'));
+    const hit = aiCacheGet(key); if (hit) { hdAiDone(word, context, R, hit); return hit; }
+    const prompt = `Word or phrase: «${word}»
+Sentence it appears in (may be empty): «${(context || '').slice(0, 600)}»
+${cands.length ? `Meanings listed in a ${R.kind === 'en' ? 'English→Kurdish' : 'Kurdish→English'} dictionary (numbered):\n${cands.map((m, i) => i + '. ' + m).join('\n')}\n` : ''}
+Explain this word for a Kurdish (Sorani) reader. Use the sentence to pick the sense used HERE.
+Return JSON exactly:
+{"meaning":"short Kurdish meaning that fits THIS sentence, 1-5 words","fit":[${cands.length ? 'numbers of the listed meanings that fit this sentence, best first, max 4' : ''}],"pos":"part of speech in Kurdish","explanation":"1-2 clear Kurdish sentences: what it means in this sentence","senses":[{"m":"another common meaning of the word, short Kurdish","when":"very short Kurdish note on when it has that meaning"}],"example":"a short example sentence in the word's own language","example_ku":"Kurdish translation of the example","root":"root/base form if useful, else empty","pron":"pronunciation in Kurdish letters if the word is not Kurdish, else empty"}
+"senses": 2–5 OTHER meanings the word can have (not the one used here); empty if it has only one.`;
+    const r = await aiCall({ prompt, json: true, kind: 'fast' });
+    const out = { meaning: String(r.meaning || '').trim(), pos: String(r.pos || '').trim(), explanation: String(r.explanation || '').trim(), example: String(r.example || '').trim(), example_ku: String(r.example_ku || '').trim(), root: String(r.root || '').trim(), pron: String(r.pron || '').trim(),
+      fit: (Array.isArray(r.fit) ? r.fit : []).map(Number).filter((i) => i >= 0 && i < cands.length), senses: (Array.isArray(r.senses) ? r.senses : []).filter((s) => s && s.m).slice(0, 6).map((s) => ({ m: String(s.m).trim(), when: String(s.when || '').trim() })) };
+    if (out.meaning) aiCachePut(key, out);
+    hdAiDone(word, context, R, out);
+    return out;
+  };
+}
+function hdAiDone(word, context, R, out) {
+  try {
+    if ($('dict-hardi') && HD.ctx && HD.ctx.w === word) $('dict-hardi').innerHTML = hdCardHtml(word, HD.ctx.sent || context, HD.ctx.R || R, out);
+    if (gHd.cur && gHd.cur.w === word) { gHd.cur.ai = out; hdPaintCard(); }
+  } catch (e) { console.warn('hd ai', e); }
+}
+/* ---------- 📕 the dictionary screen ---------- */
+const gHd = { q: '', cur: null, t: 0 };
+function hdKeys(kind) {
+  if (kind === 'en') { if (!HD.enKeys) HD.enKeys = [...HD.enIdx.keys()].sort(); return HD.enKeys; }
+  if (!HD.kuKeys) HD.kuKeys = [...HD.ku.keys()].sort(); return HD.kuKeys;
+}
+function hdPrefix(q, n) {
+  const ku = /[؀-ۿ]/.test(q), k = ku ? hdNorm(q) : q.toLowerCase().trim(), A = hdKeys(ku ? 'ku' : 'en');
+  let lo = 0, hi = A.length; while (lo < hi) { const m = (lo + hi) >> 1; if (A[m] < k) lo = m + 1; else hi = m; }
+  const out = []; for (let i = lo; i < A.length && out.length < n && A[i].startsWith(k); i++) out.push(A[i]);
+  out.sort((a, b) => a.length - b.length || (a < b ? -1 : 1));
+  return out;
+}
+function hdShort(key) {
+  if (/[a-z]/.test(key)) { const e = hdEn(key); return e ? e.means.slice(0, 4).join('، ') : ''; }
+  const k = hdKu(key); return k ? k.en.slice(0, 3).map((x) => x.e).join(', ') : '';
+}
+async function openHardi(q) {
+  closeAllPanels(); openModal('modal-hd');
+  const ok = await hdEnsure(); hdPaint();
+  if (q != null) { $('hd-q').value = q; gHd.q = q; hdSearch(); }
+  if (ok && !matchMedia('(pointer:coarse)').matches) setTimeout(() => $('hd-q').focus(), 60);
+}
+function hdPaint() {
+  const st = $('hd-status'); if (!st) return; const ready = HD.st === 'ready';
+  st.innerHTML = ready ? `<span>📕 ${toKuDigits(HD.nEn.toLocaleString('en'))} وشەی ئینگلیزی · ${toKuDigits(HD.nKu.toLocaleString('en'))} وشە و دەستەواژەی کوردی · بێ ئینتەرنێت</span><button class="chip !py-0.5 !text-[10.5px]" data-hd="remove">🗑️</button>`
+    : `<span>📕 فەرهەنگی هەردی هێشتا دانەنراوە.</span>`;
+  $('hd-import').classList.toggle('hidden', ready); $('hd-main').classList.toggle('hidden', !ready);
+  if (ready && !gHd.q.trim()) hdHome();
+}
+function hdHome() {
+  const n = HD.nEn; if (!n) return; let h = 0; for (const c of todayKey()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const pick = []; for (let k = 0; pick.length < 4 && k < 40; k++) { const i = (h + k * 7919) % n, e = HD.en[i * 2]; if (/^[a-z]{4,12}$/i.test(e) && hdSplit(HD.en[i * 2 + 1]).length >= 2) pick.push(e); }
+  $('hd-list').innerHTML = `<div class="hd-sub">🌅 وشەکانی ئەمڕۆ</div>` + pick.map((e) => `<button class="hd-li" data-hd-w="${escapeHtml(e.toLowerCase())}"><b dir="ltr">${escapeHtml(e)}</b><span>${escapeHtml(hdShort(e.toLowerCase()))}</span></button>`).join('');
+  $('hd-card').innerHTML = '';
+}
+function hdSearch() {
+  const q = gHd.q.trim(); if (HD.st !== 'ready') return;
+  if (!q) { gHd.cur = null; return hdHome(); }
+  const L = hdPrefix(q, 60), exact = /[a-z]/i.test(q) ? hdEn(q) : hdKu(q);
+  $('hd-list').innerHTML = (L.length ? L : []).map((k) => `<button class="hd-li" data-hd-w="${escapeHtml(k)}"><b ${/[a-z]/.test(k) ? 'dir="ltr"' : ''}>${escapeHtml(k)}</b><span ${/[؀-ۿ]/.test(k) ? 'dir="ltr"' : ''}>${escapeHtml(hdShort(k).slice(0, 80))}</span></button>`).join('') || (exact ? '' : '<p class="hd-none">ئەم وشەیە نەدۆزرایەوە</p>');
+  if (exact) hdPick(q, true); else { gHd.cur = null; $('hd-card').innerHTML = ''; }
+}
+function hdPick(w, quiet) {
+  gHd.cur = { w: w.trim(), ai: null }; hdPaintCard();
+  if (!quiet) $('hd-card').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+function hdPaintCard() {
+  const c = gHd.cur, box = $('hd-card'); if (!c || !box) return;
+  const sent = ($('hd-sent').value || '').trim(), R = hdCandidates(c.w);
+  const isEn = /[a-z]/i.test(c.w);
+  box.innerHTML = `<div class="hd-head"><b ${isEn ? 'dir="ltr"' : ''}>${escapeHtml(R ? R.head : c.w)}</b><span class="flex-1"></span><button class="chip" data-hd="say">🔊</button><button class="chip" data-hd="star">⭐</button><button class="chip" data-hd="copy">📋</button>${aiKey && aiKey() ? `<button class="chip" data-hd="ai">🤖 ${sent ? 'مانای ئەم ڕستەیە' : 'ڕوونکردنەوە'}</button>` : ''}</div>` + (hdCardHtml(c.w, sent, R, c.ai) || '<p class="hd-none">لە فەرهەنگدا نییە</p>');
+}
+async function hdAct(a) {
+  const c = gHd.cur;
+  if (a === 'remove') return hdRemove();
+  if (!c) return;
+  const R = hdCandidates(c.w), mean = R ? (R.kind === 'en' ? R.cands.slice(0, 3).join('، ') : R.cands.slice(0, 3).join(', ')) : '';
+  if (a === 'say') { if (/[a-z]/i.test(c.w) && 'speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(c.w); u.lang = 'en-US'; speechSynthesis.cancel(); speechSynthesis.speak(u); } else vxSpeak(c.w, 'n'); return; }
+  if (a === 'star') { if (typeof vocabAdd === 'function') vocabAdd(c.w, mean); showToast('⭐ خرایە وشەکانم', 'success'); return; }
+  if (a === 'copy') { const t = c.w + ' — ' + mean; try { await navigator.clipboard.writeText(t); } catch { if (typeof fzCopyOld === 'function') fzCopyOld(t); } showToast('کۆپی کرا 📋', 'success'); return; }
+  if (a === 'ai') { const box = $('hd-card'); box.insertAdjacentHTML('beforeend', '<div class="ai-shimmer hd-wait">🤖 ...</div>'); try { await aiDefineWord(c.w, ($('hd-sent').value || '').trim()); } catch (e) { showToast(aiFriendlyError(e), 'error'); } const wt = box.querySelector('.hd-wait'); if (wt) wt.remove(); }
+}
+function initPart28a() {
+  p11Add(`
+.hd-card{margin-top:6px;padding:9px 11px;border-radius:14px;background:rgba(20,12,6,.55);border:1px solid rgba(212,175,55,.28);font-size:12.5px;line-height:1.75;display:grid;gap:6px}
+.hd-miss{display:flex;align-items:center;justify-content:space-between;gap:8px;opacity:.85}
+.hd-top{display:flex;align-items:center;gap:6px}.hd-top small{font-size:10.5px;opacity:.7}
+.hd-sent{font-size:12px;opacity:.85;padding:5px 8px;border-radius:9px;background:rgba(0,0,0,.22)}.hd-sent mark{background:rgba(212,175,55,.45);color:inherit;border-radius:3px;padding:0 2px}
+.hd-best{display:flex;gap:8px;align-items:flex-start;padding:7px 9px;border-radius:11px;background:rgba(34,197,94,.13);border:1px solid rgba(74,222,128,.35)}.hd-best>span{font-size:16px}.hd-best b{font-size:15px;color:#bbf7d0;cursor:pointer}.hd-best p{margin:2px 0 0;font-size:12px;opacity:.9}.hd-best small{display:block;font-size:10px;opacity:.6}
+.hd-sub{font-size:11px;color:#f3d078;margin-top:2px}.hd-chips{display:flex;flex-wrap:wrap;gap:4px}
+.hd-sense{padding:4px 9px;border-radius:9px;background:rgba(212,175,55,.08);cursor:pointer}.hd-sense b{font-size:13px}.hd-sense small{display:block;font-size:10.5px;opacity:.7}
+.hd-en{font-size:12px;opacity:.8}.hd-det summary{cursor:pointer;font-size:11.5px;color:#f3d078}.hd-row{display:flex;gap:8px;padding:3px 0;border-bottom:1px dashed rgba(212,175,55,.15)}.hd-row b{flex:none;min-width:84px;color:#fde68a}.hd-row span{font-size:12px}
+#modal-hd .hidden,#dict-hardi .hidden{display:none!important}
+#modal-hd .hd-in{display:grid;gap:6px}#hd-q{font-size:17px}#hd-sent{font-size:13px}
+#hd-status{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;opacity:.85}
+.hd-cols{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.3fr);gap:10px;min-height:0}@media (max-width:640px){.hd-cols{grid-template-columns:1fr}}
+#hd-list{display:grid;gap:4px;align-content:start;max-height:min(58vh,560px);overflow-y:auto;-webkit-overflow-scrolling:touch}@media (max-width:640px){#hd-list{max-height:30vh}}
+.hd-li{display:grid;text-align:start;gap:1px;padding:7px 10px;border-radius:11px;background:rgba(20,12,6,.45);border:1px solid rgba(212,175,55,.15)}.hd-li b{font-size:14px;color:#fde68a}.hd-li span{font-size:11.5px;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hd-head{display:flex;align-items:center;gap:5px;flex-wrap:wrap}.hd-head b{font-size:22px;color:#fde68a}.hd-none{font-size:12px;opacity:.6;padding:8px}
+#hd-card{max-height:min(58vh,560px);overflow-y:auto}@media (max-width:640px){#hd-card{max-height:none}}
+`, p11Modal('modal-hd', '📕 فەرهەنگ (بێ ئینتەرنێت)', `<div class="space-y-2">
+  <div id="hd-status"></div>
+  <div id="hd-import" class="hidden hd-card"><p>فایلی <b dir="ltr">hardi.kdz</b> هەڵبژێرە (یەک جار). لەسەر ئەم ئامێرە دەمێنێتەوە و دواتر بێ ئینتەرنێت کار دەکات.</p><label class="rb text-center cursor-pointer">📥 هەڵبژاردنی فایل<input type="file" id="hd-file" hidden></label></div>
+  <div id="hd-main" class="hidden space-y-2"><div class="hd-in"><input id="hd-q" class="field" placeholder="🔎 وشەیەک بنووسە — کوردی یان ئینگلیزی" autocomplete="off" autocapitalize="off" spellcheck="false" dir="auto"><input id="hd-sent" class="field" placeholder="✍️ ڕستەکە (ئارەزوومەندانە) — بۆ دۆزینەوەی مانای گونجاو" dir="auto"></div>
+  <div class="hd-cols"><div id="hd-list"></div><div id="hd-card"></div></div></div>
+</div>`, true));
+  const m = $('modal-hd');
+  m.addEventListener('input', (e) => { if (e.target.id === 'hd-q') { gHd.q = e.target.value; clearTimeout(gHd.t); gHd.t = setTimeout(hdSearch, 120); } if (e.target.id === 'hd-sent' && gHd.cur) { gHd.cur.ai = null; clearTimeout(gHd.t); gHd.t = setTimeout(hdPaintCard, 250); } });
+  m.addEventListener('change', (e) => { if (e.target.id === 'hd-file') { hdImport(e.target.files[0]); e.target.value = ''; } });
+  m.addEventListener('click', (e) => { const li = e.target.closest('[data-hd-w]'); if (li) { hdPick(li.dataset.hdW); return; } const b = e.target.closest('[data-hd]'); if (b) hdAct(b.dataset.hd); });
+  // the word panel: a 📕 card under the meaning
+  const roj = $('dict-roj'); if (roj) roj.insertAdjacentHTML('beforebegin', '<div id="dict-hardi"></div>');
+  document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('[data-hd-open]')) openHardi(); });
+  const prevOpen = openDictionaryFor;
+  openDictionaryFor = async function (text) { HD.ctx = null; await hdEnsure().catch(() => {}); const r = prevOpen.apply(this, arguments); hdShowFor(String(text || '')).catch((e) => console.warn('hd', e)); return r; };
+  const prevLk = lookupWordKurdish;
+  lookupWordKurdish = function (w) { const r = prevLk.apply(this, arguments); if (r || HD.st !== 'ready') return r; const e = hdEn(w); return e ? e.means.slice(0, 3).join('، ') : ''; };
+  hdPatchAi();
+  // entry points
+  const firstTile = document.querySelector('#panel-smart .smart-tile'), grid = firstTile && firstTile.parentElement;
+  if (grid) grid.insertAdjacentHTML('beforeend', '<button id="smart-hd" class="smart-tile"><span>📕</span>فەرهەنگ</button>');
+  const st = $('smart-hd'); if (st) st.addEventListener('click', () => openHardi());
+  FX.push({ id: 'hd', ic: '📕', t: 'فەرهەنگی کوردی ⇄ ئینگلیزی (هەردی) — بێ ئینتەرنێت، مانای گونجاو بە پێی ڕستە', cat: 'understand', run: '#smart-hd', book: 0, kw: 'dictionary hardi word meaning فەرهەنگ وشە مانا هەردی واتا' });
+  // warm up quietly once the app is idle, so the first tapped word is instant
+  setTimeout(() => { if (!document.hidden) hdEnsure().catch(() => {}); }, window.__HD_WARM__ != null ? window.__HD_WARM__ : 25000);
 }
 
 if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', boot);
